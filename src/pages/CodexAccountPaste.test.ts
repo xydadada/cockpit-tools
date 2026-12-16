@@ -5,6 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { loadHookModule, settlePromises } from "../../tests/helpers/reactHookHarness";
 import { isCodexPendingOAuthAccount } from "../types/codex";
 import { inspectCodexAccountPaste } from "../utils/codexAccountPaste";
+import { maskSensitiveValue } from "../utils/privacy";
+
+const maskAccountText = (email: string) => maskSensitiveValue(email, true);
 
 type Control = {
   children?: ReactNode;
@@ -31,6 +34,7 @@ test("pasted rows stay masked unless explicitly revealed and clear without submi
   const calls: string[] = [];
   const row = "demo@example.org----fixture----JBSWY3DPEHPK3PXP";
   const render = () => h.render(() => h.exports.CodexAccountPaste({
+    maskAccountText,
     tokenInput, importing: false, tokenImportProgress: null,
     setTokenInput: (next: string) => { tokenInput = next; },
     t: (name: string) => name,
@@ -65,8 +69,8 @@ test("pasted rows stay masked unless explicitly revealed and clear without submi
   assert.deepEqual(calls, ["cockpit0", "save"]);
   const batch = row + "\r\n" + row + "\r\n" + row.replace("demo", "alias");
   buttons()[0].onChange({ target: { value: batch } });
-  assert.match(html(), /3 · a•••as@example.org/);
-  assert.doesNotMatch(html(), /2 · d•••mo@example.org/);
+  assert.ok(html().includes("3 · " + maskAccountText("alias@example.org")));
+  assert.ok(!html().includes("2 · " + maskAccountText("demo@example.org")));
   assert.equal(controls(render(), true).length, 1);
   controls(render(), true)[0].onChange({ target: { value: "1" } });
   assert.match(html(), /saveAndAuthorize/);
@@ -82,6 +86,52 @@ test("pasted rows stay masked unless explicitly revealed and clear without submi
   h.unmount();
 });
 
+test("the import confirmation and saved choices follow the same email privacy setting as OAuth", async () => {
+  const h = loadHookModule(new URL("./CodexAccountPaste.tsx", import.meta.url), {
+    "../utils/codexAccountPaste": { inspectCodexAccountPaste },
+    "../types/codex": { isCodexPendingOAuthAccount },
+  });
+  // These aliases collided in the former first-letter + last-two-letters mask.
+  const accounts = ["alias+blue01", "alias+green01"].map((name, index) => ({
+    id: "local-" + index, email: name + "@example.invalid", authorization_status: "pending",
+  }));
+  const line = (a: typeof accounts[number]) => a.email + "----fixture-only----JBSWY3DPEHPK3PXP";
+  let tokenInput = "\uFEFF  " + line(accounts[0]);
+  let mask = (email: string) => email;
+  const render = () => h.render(() => h.exports.CodexAccountPaste({
+    accounts, tokenInput, importing: false, tokenImportProgress: null,
+    maskAccountText: mask, t: (key: string) => key,
+    setTokenInput: (value: string) => { tokenInput = value; },
+    savePastedAccounts: async () => {
+      tokenInput = "";
+      return accounts.map((a, i) => ({ ...a, line: 2 * i + 1 }));
+    },
+  }));
+  // Never inspect a textarea's serialized value as part of its visible summary.
+  const summary = () => renderToStaticMarkup(render()).replace(/<textarea[\s\S]*?<\/textarea>/, "");
+  assert.match(summary(), /codex.token.selectedLogin/);
+  assert.ok(summary().includes(accounts[0].email));
+  assert.doesNotMatch(summary(), /fixture-only|JBSW|\uFEFF/);
+  mask = maskAccountText;
+  assert.ok(summary().includes(maskAccountText(accounts[0].email)));
+  assert.doesNotMatch(summary(), /example\.invalid|alias\+|fixture-only|JBSW/);
+  controls(render())[0].onChange({ target: { value: "bad@example.invalid----invalid" } });
+  assert.doesNotMatch(summary(), /codex.token.selectedLogin|@/);
+  controls(render())[0].onChange({ target: { value: accounts.map(line).join("\r\n\r\n") } });
+  assert.doesNotMatch(summary(), /example\.invalid|alias\+|fixture-only|JBSW/);
+  mask = email => email;
+  assert.ok(summary().includes("1 · " + accounts[0].email));
+  assert.ok(summary().includes("3 · " + accounts[1].email));
+  assert.doesNotMatch(summary(), /fixture-only|JBSW/);
+  controls(render())[3].onClick();
+  await settlePromises();
+  assert.match(summary(), /codex.token.justSaved/);
+  assert.ok(summary().includes("3 · " + accounts[1].email));
+  mask = maskAccountText;
+  assert.doesNotMatch(summary(), /example\.invalid|alias\+|fixture-only|JBSW/);
+  h.unmount();
+});
+
 test("the first problem can be selected for replacement without revealing the rows", () => {
   const h = loadHookModule(new URL("./CodexAccountPaste.tsx", import.meta.url), {
     "../utils/codexAccountPaste": { inspectCodexAccountPaste },
@@ -90,6 +140,7 @@ test("the first problem can be selected for replacement without revealing the ro
   const row = "demo@example.invalid----示例----JBSWY3DPEHPK3PXP";
   const tokenInput = [row, "", row.replace("示例", "冲突"), "bad"].join("\r\n");
   const render = () => h.render(() => h.exports.CodexAccountPaste({
+    maskAccountText,
     tokenInput, importing: false, tokenImportProgress: null,
     t: (key: string, args?: { row: number }) => args?.row ? key + args.row : key,
     savePastedAccounts: () => assert.fail("locating a problem must not save the form"),
@@ -123,6 +174,7 @@ test("save only keeps a masked, live picker for this paste and never switches to
   let tokenInput = [line(one), "", line(two)].join("\n");
   const opened: string[] = [];
   const render = () => h.render(() => h.exports.CodexAccountPaste({
+    maskAccountText,
     accounts, tokenInput, importing: false, tokenImportProgress: null,
     t: (key: string) => key,
     setTokenInput: (value: string) => { tokenInput = value; },
@@ -138,9 +190,9 @@ test("save only keeps a masked, live picker for this paste and never switches to
   await settlePromises();
   const html = () => renderToStaticMarkup(render());
   assert.match(html(), /justSaved/);
-  assert.match(html(), /1 · f•••ne@example.invalid/);
-  assert.match(html(), /3 · f•••wo@example.invalid/);
-  assert.doesNotMatch(html(), /fixture-|unrelated|test-only-password|JBSW/);
+  assert.ok(html().includes("1 · " + maskAccountText(one.email)));
+  assert.ok(html().includes("3 · " + maskAccountText(two.email)));
+  assert.doesNotMatch(html(), /fixture-|unrelated|test-only-password|JBSW|example\.invalid/);
   const login = () => controls(render()).pop()!;
   const picker = () => controls(render(), true)[0];
   assert.equal(login().disabled, true);
@@ -189,6 +241,7 @@ test("a failed group assignment stays separate from the next paste until retried
   let importing = false;
   const actions: string[] = [];
   const render = () => h.render(() => h.exports.CodexAccountPaste({
+    maskAccountText,
     tokenInput, importing, canRetryGroup, groupControl: "group chooser",
     tokenImportProgress: null, t: (key: string) => key,
     setTokenInput: (value: string) => { tokenInput = value; },
@@ -237,6 +290,7 @@ test("paste reveal expires on blur, timeout and page changes without clearing un
     "../utils/codexAccountPaste": { inspectCodexAccountPaste },
   }, { window: events, document: events });
   const render = () => h.render(() => h.exports.CodexAccountPaste({
+    maskAccountText,
     tokenInput: "invalid fixture", importing: false, t: (key: string) => key,
     setTokenInput: () => assert.fail("hiding must preserve unfinished input"),
   }));
@@ -257,6 +311,7 @@ test("Edge setup on Windows needs no account input and stays separate from the b
   });
   let tokenInput = "";
   const render = (showEdgeSetup = true) => h.render(() => h.exports.CodexAccountPaste({
+    maskAccountText,
     tokenInput, showEdgeSetup, importing: false, tokenImportProgress: null,
     t: (name: string) => name,
     savePastedAccounts: () => assert.fail("setup must not submit input"),

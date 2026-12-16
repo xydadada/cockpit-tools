@@ -8,7 +8,7 @@ import type { CodexAccountsViewProps } from "./CodexAccountsView";
 
 type Props = Pick<CodexAccountsViewProps,
   "tokenInput" | "setTokenInput" | "importing" | "tokenImportProgress" | "savePastedAccounts" | "t"
-  | "accounts" | "openPendingAccountLogin"
+  | "accounts" | "openPendingAccountLogin" | "maskAccountText"
 > & {
   groupControl?: ReactNode;
   retryGroup?: CodexAccountsViewProps["retryPastedAccountGroup"];
@@ -16,15 +16,9 @@ type Props = Pick<CodexAccountsViewProps,
   showEdgeSetup?: boolean;
 };
 
-function maskedAddress(email: string) {
-  const [local, domain] = email.trim().split("@");
-  if (!local || !domain) return "•••";
-  return local.slice(0, 1) + "•••" + (local.length > 3 ? local.slice(-2) : "") + "@" + domain;
-}
-
 export function CodexAccountPaste({
   tokenInput, setTokenInput, importing, tokenImportProgress, savePastedAccounts, t,
-  accounts, openPendingAccountLogin, groupControl, retryGroup, canRetryGroup, showEdgeSetup,
+  accounts, openPendingAccountLogin, maskAccountText, groupControl, retryGroup, canRetryGroup, showEdgeSetup,
 }: Props) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [recent, setRecent] = useState<{ id: string; email: string; line: number }[]>([]);
@@ -63,9 +57,11 @@ export function CodexAccountPaste({
     const rows = tokenInput.split(/\r?\n/);
     return paste.lines.map(line => {
       const row = rows[line - 1];
-      return { line, address: maskedAddress(row.slice(0, row.indexOf("----"))) };
+      // Only validated rows have a label. Never send the password or key to
+      // the shared display formatter, even when privacy mode is disabled.
+      return { line, address: maskAccountText(row.slice(0, row.indexOf("----")).trim()) };
     });
-  }, [paste, tokenInput]);
+  }, [paste, tokenInput, maskAccountText]);
   const singleRow = paste.count === 1 && !paste.skipped.length;
   const index = singleRow ? 0 : selected;
   const authorize = paste.ready && index >= 0 && index < choices.length;
@@ -192,7 +188,14 @@ export function CodexAccountPaste({
       )}
       {paste.ready && !retryGroup && (
         <div className="codex-paste-routing">
-          {!singleRow && (
+          {singleRow ? (
+            <div className="codex-login-selection">
+              <div>
+                <span>{t("codex.token.selectedLogin")}</span>
+                <strong dir="ltr">{choices[0].address}</strong>
+              </div>
+            </div>
+          ) : (
             <label>
               {t("codex.token.afterSave")}
               <select value={selected} disabled={importing}
@@ -239,7 +242,7 @@ export function CodexAccountPaste({
               <option value="" disabled>{t("codex.token.chooseSaved")}</option>
               {available.map(({ line, account }) => (
                 <option key={account.id} value={account.id}>
-                  {line} · {maskedAddress(account.email)}
+                  {line} · {maskAccountText(account.email)}
                 </option>
               ))}
             </select>

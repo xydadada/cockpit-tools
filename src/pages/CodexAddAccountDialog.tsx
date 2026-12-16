@@ -992,7 +992,9 @@ export function CodexAddAccountDialog(props: CodexAccountsViewProps) {
                                   }}
                                 >
                                   <ShieldCheck size={16} />
-                                  {t("common.shared.oauth.incognitoWindow")}
+                                  {isWindows && oauthSelectedBrowser.browser?.id === "edge"
+                                    ? "Microsoft Edge InPrivate"
+                                    : t(reauthTargetAccount ? "codex.token.externalPrivate" : "common.shared.oauth.incognitoWindow")}
                                 </button>
                               )}
                               {!isOauthTimeoutState && isWindows && reauthTargetAccount && (
@@ -1702,6 +1704,7 @@ export function CodexAddAccountDialog(props: CodexAccountsViewProps) {
                         <CodexAccountPaste
                           t={t}
                           showEdgeSetup={isWindows}
+                          maskAccountText={props.maskAccountText}
                           accounts={props.accounts}
                           openPendingAccountLogin={props.openPendingAccountLogin}
                           groupControl={<CodexLoginGroups t={t} codexGroups={props.codexGroups}
