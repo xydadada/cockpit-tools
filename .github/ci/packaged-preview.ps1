@@ -84,8 +84,16 @@ foreach($part in 1,2){
     $script:window=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
     if($script:window.Current.ProcessId -ne $proc.Id){throw 'Unexpected process'}
     $step="open Codex $part"
-    Invoke-PreviewElement (Find-PreviewElement '^Codex$' 'Button')
+    $null=Find-PreviewElement '^Codex$' 'Button'
+    # Applying the saved startup preference can replace an early navigation.
+    Start-Sleep -Milliseconds 2200
     $step="paste shortcut $part"
+    for($attemptNav=0;$attemptNav -lt 4;$attemptNav++) {
+      $shortcut=Find-PreviewElement '^(Paste accounts|粘贴账号)$' 'Button' 1
+      if($shortcut){break}
+      Invoke-PreviewElement (Find-PreviewElement '^Codex$' 'Button')
+      Start-Sleep -Milliseconds 1200
+    }
     Invoke-PreviewElement (Find-PreviewElement '^(Paste accounts|粘贴账号)$' 'Button')
     Confirm-Checkpoint "opened packaged Codex and paste dialog $part"
     $step="locate input $part"
@@ -168,12 +176,14 @@ foreach($part in 1,2){
     Write-Host "Failure at $step type $($_.Exception.GetType().Name) line $($_.InvocationInfo.ScriptLineNumber)"
     if($script:window) {
       $controls=@(Get-Controls)
+      $reported=@{}
       $counts=$controls | ForEach-Object { $_.Current.ControlType.ProgrammaticName } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }
       Write-Host "UI counts $($counts -join ',')"
       foreach($c in $controls) {
         $state=$c.Current
         if($state.Name -match 'Codex|授权|OAuth|粘贴|邮箱|授权账号|输入分组|Paste|Pending|group|account|保存|导入|账号|分组|创建|登录|Create|auth|sign in|Preview test|关闭|^Close$|^Show$|^Hide$' -and $state.Name -notmatch '@|offline-|----|https?://|\.invalid|secret=|\d{6}|[A-Z2-7]{16,}' -and $state.Name.Length -lt 100) {
-          Write-Host "UI marker $($state.ControlType.ProgrammaticName) $($state.Name)"
+          $marker="UI marker $($state.ControlType.ProgrammaticName) $($state.Name)"
+          if(!$reported[$marker]){Write-Host $marker; $reported[$marker]=$true}
         }
       }
     }
