@@ -61,7 +61,9 @@ function Invoke-PreviewElement([object]$item){
   if(!$item.Current.IsEnabled) {throw 'Control disabled'}
   $action=$null
   if ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$action)) {$action.Invoke()}
-  elseif ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$action)) {$action.Expand()}
+  elseif ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$action)) {
+    if($action.Current.ExpandCollapseState -eq 'Expanded'){$action.Collapse()}else{$action.Expand()}
+  }
   elseif ($item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$action)) {$action.Select()}
   elseif ($item.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$action)) {$action.Toggle()}
   else {throw 'Unsupported control'}
@@ -241,7 +243,7 @@ foreach($part in 1,2){
         if(Find-PreviewElement 'Change account|更换账号' 'Button' 1){break}
       }
       $null=Find-PreviewElement 'Change account|更换账号' 'Button'
-      Confirm-Checkpoint "selected a saved account after restart $part"
+      Confirm-Checkpoint "selected a saved account on launch $part"
       $step='browser settings'
       $null=Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button'
       if($part -eq 1){
@@ -251,7 +253,10 @@ foreach($part in 1,2){
         $remember=Find-PreviewElement '^(记住此账号的选择|Remember for this account)$' 'CheckBox'
         if($remember.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') {Invoke-PreviewElement $remember}
         if($remember.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On'){throw 'Preference was not checked'}
+        $step='close chooser and wait for preference write'
         Invoke-PreviewElement (Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button')
+        Start-Sleep -Milliseconds 1000
+        if(Find-PreviewElement '^Microsoft Edge$' 'RadioButton' 1){throw 'Chooser did not close'}
         Confirm-Checkpoint 'selected installed Microsoft Edge and saved this account preference'
       }
       $step='check three enabled window choices'
