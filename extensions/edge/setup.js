@@ -5,9 +5,10 @@ const tr = (cn, en) => zh ? cn : en;
 const el = id => document.getElementById(id);
 const button = el("configure");
 const retry = el("retry");
+const reload = el("reload");
 retry.textContent = tr("重新检查", "Check again");
-el("installed").textContent = tr("扩展安装", "Extension");
-el("done").textContent = tr("已安装", "Installed");
+reload.textContent = tr("重新加载扩展", "Reload extension");
+el("installed").textContent = tr("自动填充组件", "Autofill component");
 el("desktop").textContent = tr("本机连接程序", "Native messaging host");
 el("scope").textContent = tr(
   "在 Cockpit 中选择一个账号并打开 Edge。扩展仅在本次 OpenAI 官方登录页逐步填入邮箱、密码和动态码。请核对后自行点击继续或确认登录。",
@@ -28,6 +29,28 @@ async function probe(read) {
   } finally {
     clearTimeout(timer);
   }
+}
+async function checkWorker(current) {
+  const field = el("done");
+  field.dataset.state = "pending";
+  field.textContent = checking;
+  reload.hidden = true;
+  el("workerHint").hidden = true;
+  const reply = await probe(() => chrome.runtime.sendMessage({ action: "autofill_status" }));
+  if (revision !== current) return;
+  const manifest = chrome.runtime.getManifest();
+  const ready = reply?.version === manifest.version &&
+    reply?.script === chrome.runtime.getURL(manifest.background.service_worker);
+  field.dataset.state = ready ? "on" : reply === timeout ? "timeout" : "error";
+  field.textContent = ready ? tr("已就绪", "Ready") :
+    reply === timeout ? tr("检查超时", "Timed out") : tr("未就绪", "Unavailable");
+  el("workerHint").hidden = ready;
+  el("workerHint").textContent = tr(
+    "自动填充组件未响应或版本已过期。重新加载扩展后，请从 Cockpit 重新打开登录页。",
+    "The autofill component is unavailable or out of date. Reload the extension, then reopen sign-in from Cockpit.",
+  );
+  reload.disabled = false;
+  reload.hidden = ready;
 }
 async function checkDesktop(current) {
   const field = el("connection");
@@ -60,7 +83,7 @@ async function check() {
   el("state").dataset.state = "pending";
   el("state").textContent = checking;
   el("hint").textContent = "";
-  const desktop = checkDesktop(current);
+  const desktop = Promise.all([checkDesktop(current), checkWorker(current)]);
   const allowed = await probe(() => chrome.extension.isAllowedIncognitoAccess());
   if (revision !== current) return;
   const status = allowed === true ? "on" : allowed === false ? "off" : allowed === timeout ? "timeout" : "error";
@@ -82,6 +105,19 @@ async function check() {
   button.textContent = status === "off" ? tr("打开扩展详情", "Open extension details") : retry.textContent;
   retry.hidden = status !== "off" || el("connection").dataset.state === "on";
 }
+reload.addEventListener("click", () => {
+  if (reload.disabled || reload.hidden) return;
+  reload.disabled = true;
+  try {
+    chrome.runtime.reload();
+  } catch {
+    reload.disabled = false;
+    el("workerHint").textContent = tr(
+      "请在 edge://extensions 中找到 Cockpit · Edge，点击「重新加载」。",
+      "Open edge://extensions and select Reload for Cockpit · Edge.",
+    );
+  }
+});
 retry.addEventListener("click", check);
 button.addEventListener("click", async () => {
   if (button.disabled) return;
