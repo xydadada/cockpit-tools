@@ -4,18 +4,35 @@ $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/preview-ui-19f0') { throw 'Only on the fork disposable machine' }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-Add-Type -AssemblyName WindowsBase
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class PreviewPointer {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+public static class PreviewKeyboard {
+  [StructLayout(LayoutKind.Sequential)]
+  struct GuiInfo {
+    public int size, flags;
+    public IntPtr active, focus, capture, menu, move, caret;
+    public int left, top, right, bottom;
+  }
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern bool GetCursorPos(out System.Drawing.Point point);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr handle, uint flag);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr key, IntPtr data);
+  public static bool Press(IntPtr owner, uint pid, int key) {
+    uint actual;
+    uint thread = GetWindowThreadProcessId(owner, out actual);
+    if (thread == 0 || actual != pid || (key != 40 && key != 13)) return false;
+    var info = new GuiInfo { size = Marshal.SizeOf<GuiInfo>() };
+    if (!GetGUIThreadInfo(thread, ref info) || info.focus == IntPtr.Zero ||
+        GetAncestor(info.focus, 2) != owner) return false;
+    // Only Down and Enter, only to the focused child of our copy of Cockpit.
+    int data = (key == 40 ? 0x01500001 : 0x001c0001);
+    return PostMessageW(info.focus, 0x100, (IntPtr)key, (IntPtr)data) &&
+           PostMessageW(info.focus, 0x101, (IntPtr)key, (IntPtr)(data | unchecked((int)0xc0000000)));
+  }
 }
-'@ -ReferencedAssemblies System.Drawing.Primitives
+'@
 $package=Join-Path $env:RUNNER_TEMP 'preview'
 $exe=Join-Path $package 'cockpit-tools.exe'
 $meta=Get-Content -Raw -LiteralPath (Join-Path $package 'preview.json') | ConvertFrom-Json
@@ -114,35 +131,35 @@ function Get-LoginOptions([int]$expected) {
   throw 'Unexpected number of account choices'
 }
 function Select-PreviewOption([object]$option){
-  # UIA Select may move focus away from the combobox before the option is
-  # clicked. Use a normal press and release only over this exact visible row.
+  # WebView2 may remove an option when UIA moves focus out of the picker.
+  # Use its normal keyboard interaction, targeted at this VM process only.
   $hwnd=$proc.MainWindowHandle
   $owner=$script:window.Current
   if($owner.ProcessId -ne $proc.Id -or $owner.NativeWindowHandle -ne $hwnd.ToInt64() -or $proc.Path -ine $exe){throw 'Wrong owner'}
   $info=$option.Current
   if($info.ControlType -ne [Windows.Automation.ControlType]::ListItem -or !$info.IsEnabled -or !$info.Name.Contains($group)){throw 'Wrong option'}
-  $rect=$info.BoundingRectangle
-  if(!$info.IsOffscreen -and !$rect.IsEmpty -and $rect.Width -gt 2 -and $rect.Height -gt 2){
-    $point=[Windows.Point]::new([Math]::Floor($rect.X+$rect.Width/2),[Math]::Floor($rect.Y+$rect.Height/2))
-    $pos=[Drawing.Point]::new(0,0)
-    if($owner.BoundingRectangle.Contains($point) -and [PreviewPointer]::GetForegroundWindow() -eq $hwnd -and
-        [PreviewPointer]::SetCursorPos($point.X,$point.Y) -and [PreviewPointer]::GetCursorPos([ref]$pos) -and
-        $pos.X -eq $point.X -and $pos.Y -eq $point.Y){
-      $hit=[Windows.Automation.AutomationElement]::FromPoint($point)
-      for($depth=0;$depth -lt 7 -and $hit;$depth++){
-        if([Windows.Automation.Automation]::Compare($hit,$option)){
-          if([PreviewPointer]::GetForegroundWindow() -ne $hwnd){throw 'Lost foreground'}
-          [PreviewPointer]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
-          [PreviewPointer]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
-          Write-Host 'Diagnostic: clicked verified list item on preview desktop'
-          Start-Sleep -Milliseconds 470
-          return
-        }
-        $hit=[Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
-      }
+  $field=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
+  if($field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'birch-ui'){throw 'Unexpected search'}
+  if(!$field.Current.HasKeyboardFocus){$field.SetFocus(); Start-Sleep -Milliseconds 180}
+  $down=[PreviewKeyboard]::Press($hwnd,$proc.Id,40)
+  Write-Host "Diagnostic: combobox focus $($field.Current.HasKeyboardFocus), option offscreen $($info.IsOffscreen), Down delivered $down"
+  if($down){
+    Start-Sleep -Milliseconds 300
+    $current=@(Get-LoginOptions 1)
+    $highlight=$current[0].GetCurrentPropertyValue([Windows.Automation.SelectionItemPattern]::IsSelectedProperty)
+    if($highlight -is [bool] -and $highlight -and [PreviewKeyboard]::Press($hwnd,$proc.Id,13)){
+      Write-Host 'Diagnostic: confirmed highlighted single result by keyboard'
+      Start-Sleep -Milliseconds 600
+      return
     }
+    $option=$current[0]
   }
-  Write-Host 'Diagnostic: no verified pointer target, using the option invoke pattern'
+  Write-Host 'Diagnostic: no keyboard selection, using the option invoke pattern'
+  $scroll=$null
+  if($option.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)){
+    $scroll.ScrollIntoView()
+    Start-Sleep -Milliseconds 400
+  }
   $action=$option.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
   $action.Invoke()
   Start-Sleep -Milliseconds 470
@@ -219,7 +236,7 @@ foreach($part in 1,2){
     if($script:window.Current.ProcessId -ne $proc.Id){throw 'Unexpected process'}
     $step="open Codex $part"
     $null=Find-PreviewElement '^Codex$' 'Button' 130
-    $null=[PreviewPointer]::SetForegroundWindow($proc.MainWindowHandle)
+    $null=[PreviewKeyboard]::SetForegroundWindow($proc.MainWindowHandle)
     # Wait for initial navigation and the main toolbar to settle.
     Start-Sleep -Milliseconds 2200
     $step="paste shortcut $part"
