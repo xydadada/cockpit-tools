@@ -1,0 +1,78 @@
+name: Windows desktop regression comparison
+on:
+  push:
+    branches: [codex/check-desktop-19f0]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    name: All desktop library tests (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: candidate
+            revision: 19f0b21d968689adf5c3bfdc7d10bb2e56a682c7
+          - label: upstream-base
+            revision: f95035d6c355b532dd62d3311a91045696d52534
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: '0'
+      REVISION: ${{ matrix.revision }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Build the pinned desktop tests and enable Windows common controls
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -cne $env:REVISION) { throw 'Unexpected runner or checkout' }
+          "Source $env:REVISION"
+          $messages = Join-Path $env:RUNNER_TEMP 'lib-test-artifacts.jsonl'
+          cargo test --locked --profile ci -p cockpit-tools --lib --no-run --message-format=json-render-diagnostics > $messages
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tests = @(Get-Content $messages | ForEach-Object {
+            $record = $_ | ConvertFrom-Json
+            if ($record.reason -eq 'compiler-artifact' -and $record.profile.test -and $record.executable -and $record.target.name -eq 'antigravity_cockpit_tools_lib') { $record.executable }
+          })
+          if ($tests.Count -ne 1) { throw 'Expected the exact desktop library test executable' }
+          $binary = (Resolve-Path -LiteralPath $tests[0]).Path
+          $folder = (Resolve-Path target/ci).Path
+          if (!$binary.StartsWith($folder + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected test directory' }
+          $tool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\mt.exe' | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$tool) { throw 'Windows SDK manifest tool missing' }
+          $runner = Get-Content -Raw scripts/run-windows-lib-tests.ps1
+          $xml = [regex]::Match($runner, '(?s)<\?xml .*?</assembly>').Value
+          if (!$xml.Contains('Microsoft.Windows.Common-Controls')) { throw 'Missing test manifest' }
+          $manifest = Join-Path $env:RUNNER_TEMP 'cockpit-test-comctl6.manifest'
+          Set-Content -LiteralPath $manifest -Value $xml -Encoding utf8
+          & $tool.FullName -nologo -manifest $manifest "-outputresource:$binary;#1"
+          if ($LASTEXITCODE) { throw 'Cannot embed the test manifest' }
+          "TEST_BINARY=$binary" >> $env:GITHUB_ENV
+      - name: Run without name filters and report only test names and verdicts
+        shell: pwsh
+        run: |
+          foreach ($key in 'COCKPIT_TOOLS_DATA_DIR','COCKPIT_TOOLS_TEST_DATA_DIR','COCKPIT_TEST_DATA_DIR','CODEX_HOME') {
+            $dir = Join-Path $env:RUNNER_TEMP $key
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            Set-Item -Path "env:$key" -Value $dir
+          }
+          $output = Join-Path $env:RUNNER_TEMP 'desktop-tests.txt'
+          & $env:TEST_BINARY --test-threads=1 --color never > $output 2>&1
+          $result = $LASTEXITCODE
+          $rows = @(Get-Content $output)
+          $names = @($rows -cmatch '^test [a-zA-Z0-9_:]+ \.\.\. (ok|FAILED|ignored)\b')
+          $names | ForEach-Object { ($_ -split ',')[0] }
+          $summary = @($rows -cmatch '^test result: (ok|FAILED)\. \d+ passed; \d+ failed; \d+ ignored; \d+ measured; 0 filtered out;')
+          if ($summary.Count -ne 1 -or $names.Count -lt 1100) { throw 'Desktop suite was interrupted, truncated or filtered' }
+          $summary[0]
+          "Source $env:REVISION" >> $env:GITHUB_STEP_SUMMARY
+          $summary[0] >> $env:GITHUB_STEP_SUMMARY
+          if ($result) { exit $result }
