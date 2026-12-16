@@ -4,6 +4,18 @@ $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/preview-ui-19f0') { throw 'Only on the fork disposable machine' }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName WindowsBase
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PreviewPointer {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out System.Drawing.Point point);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+}
+'@ -ReferencedAssemblies System.Drawing.Primitives
 $package=Join-Path $env:RUNNER_TEMP 'preview'
 $exe=Join-Path $package 'cockpit-tools.exe'
 $meta=Get-Content -Raw -LiteralPath (Join-Path $package 'preview.json') | ConvertFrom-Json
@@ -101,6 +113,40 @@ function Get-LoginOptions([int]$expected) {
   }
   throw 'Unexpected number of account choices'
 }
+function Select-PreviewOption([object]$option){
+  # UIA Select may move focus away from the combobox before the option is
+  # clicked. Use a normal press and release only over this exact visible row.
+  $hwnd=$proc.MainWindowHandle
+  $owner=$script:window.Current
+  if($owner.ProcessId -ne $proc.Id -or $owner.NativeWindowHandle -ne $hwnd.ToInt64() -or $proc.Path -ine $exe){throw 'Wrong owner'}
+  $info=$option.Current
+  if($info.ControlType -ne [Windows.Automation.ControlType]::ListItem -or !$info.IsEnabled -or !$info.Name.Contains($group)){throw 'Wrong option'}
+  $rect=$info.BoundingRectangle
+  if(!$info.IsOffscreen -and !$rect.IsEmpty -and $rect.Width -gt 2 -and $rect.Height -gt 2){
+    $point=[Windows.Point]::new([Math]::Floor($rect.X+$rect.Width/2),[Math]::Floor($rect.Y+$rect.Height/2))
+    $pos=[Drawing.Point]::new(0,0)
+    if($owner.BoundingRectangle.Contains($point) -and [PreviewPointer]::GetForegroundWindow() -eq $hwnd -and
+        [PreviewPointer]::SetCursorPos($point.X,$point.Y) -and [PreviewPointer]::GetCursorPos([ref]$pos) -and
+        $pos.X -eq $point.X -and $pos.Y -eq $point.Y){
+      $hit=[Windows.Automation.AutomationElement]::FromPoint($point)
+      for($depth=0;$depth -lt 7 -and $hit;$depth++){
+        if([Windows.Automation.Automation]::Compare($hit,$option)){
+          if([PreviewPointer]::GetForegroundWindow() -ne $hwnd){throw 'Lost foreground'}
+          [PreviewPointer]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+          [PreviewPointer]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+          Write-Host 'Diagnostic: clicked verified list item on preview desktop'
+          Start-Sleep -Milliseconds 470
+          return
+        }
+        $hit=[Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+      }
+    }
+  }
+  Write-Host 'Diagnostic: no verified pointer target, using the option invoke pattern'
+  $action=$option.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+  $action.Invoke()
+  Start-Sleep -Milliseconds 470
+}
 function Read-RecordSet {
   $files=@(Get-ChildItem -LiteralPath $details -Filter '*.json' -File)
   if ($files.Count -ne 2 -or !(Test-Path -LiteralPath (Join-Path $data 'codex_accounts.sqlite'))){throw 'Expected two records'}
@@ -172,7 +218,8 @@ foreach($part in 1,2){
     $script:window=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
     if($script:window.Current.ProcessId -ne $proc.Id){throw 'Unexpected process'}
     $step="open Codex $part"
-    $null=Find-PreviewElement '^Codex$' 'Button'
+    $null=Find-PreviewElement '^Codex$' 'Button' 130
+    $null=[PreviewPointer]::SetForegroundWindow($proc.MainWindowHandle)
     # Wait for initial navigation and the main toolbar to settle.
     Start-Sleep -Milliseconds 2200
     $step="paste shortcut $part"
@@ -242,16 +289,12 @@ foreach($part in 1,2){
           $single=@(Get-LoginOptions 1)
         }
         try {
-          $choice=$null
-          if($single[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$choice)){
-            $choice.Select()
-            Start-Sleep -Milliseconds 400
-            if(Find-PreviewElement 'Change account|更换账号' 'Button' 1){break}
-            $single=@(Get-LoginOptions 1)
-          }
-          Invoke-PreviewElement $single[0]
+          Select-PreviewOption $single[0]
+        } catch [Windows.Automation.ElementNotAvailableException] {
+          Write-Host 'Diagnostic: stale option during selection'
         } catch [System.Management.Automation.MethodInvocationException] {
-          Write-Host "Diagnostic: stale option type $($_.Exception.InnerException?.GetType().Name)"
+          if($_.Exception.InnerException -isnot [Windows.Automation.ElementNotAvailableException]){throw}
+          Write-Host 'Diagnostic: stale option during invocation'
         }
         if(Find-PreviewElement 'Change account|更换账号' 'Button' 1){break}
         Start-Sleep -Milliseconds 500
