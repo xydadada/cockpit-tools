@@ -70,7 +70,7 @@ function Invoke-PreviewElement([object]$item){
   Start-Sleep -Milliseconds 450
 }
 function Set-PreviewInput([object]$item,[string]$text) {
-  $item.SetFocus()
+  if(!$item.Current.HasKeyboardFocus){$item.SetFocus()}
   $pattern=$item.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
   $pattern.SetValue($text)
   Start-Sleep -Milliseconds 560
@@ -84,8 +84,11 @@ function Get-LoginOptions([int]$expected) {
       $wanted=if($expected -eq 2){$group}else{'birch-ui'}
       if($query -cne $wanted){throw 'Search query was lost'}
       Write-Host 'Diagnostic: query retained, restoring focus to the picker'
-      Set-PreviewInput $field ($wanted+' ')
-      Set-PreviewInput $field $wanted
+      $field.SetFocus()
+      $value=$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+      $value.SetValue($wanted+' ')
+      $value.SetValue($wanted)
+      Start-Sleep -Milliseconds 120
       continue
     }
     if($list) {
@@ -217,7 +220,8 @@ foreach($part in 1,2){
     if($part -ge 1){
       $step='account picker'
       Invoke-PreviewElement (Find-PreviewElement '^OAuth (Authorization|授权)$' 'Button')
-      Start-Sleep -Milliseconds 650
+      $null=Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button'
+      Start-Sleep -Milliseconds 900
       $search=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
       $step='group search'
       Set-PreviewInput $search $group
@@ -229,13 +233,24 @@ foreach($part in 1,2){
       $single=@(Get-LoginOptions 1)
       Confirm-Checkpoint 'email search narrowed the group to one result'
       $step='select the single result'
-      for($selectTry=0;$selectTry -lt 3;$selectTry++){
+      for($selectTry=0;$selectTry -lt 4;$selectTry++){
         if($selectTry){
           $field=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
-          Set-PreviewInput $field 'birch-ui'
+          Set-PreviewInput $field "birch-ui$(' '*$selectTry)"
+          $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('birch-ui')
+          Start-Sleep -Milliseconds 130
           $single=@(Get-LoginOptions 1)
         }
-        try {Invoke-PreviewElement $single[0]} catch [System.Management.Automation.MethodInvocationException] {
+        try {
+          $choice=$null
+          if($single[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$choice)){
+            $choice.Select()
+            Start-Sleep -Milliseconds 400
+            if(Find-PreviewElement 'Change account|更换账号' 'Button' 1){break}
+            $single=@(Get-LoginOptions 1)
+          }
+          Invoke-PreviewElement $single[0]
+        } catch [System.Management.Automation.MethodInvocationException] {
           Write-Host "Diagnostic: stale option type $($_.Exception.InnerException?.GetType().Name)"
         }
         if(Find-PreviewElement 'Change account|更换账号' 'Button' 1){break}
