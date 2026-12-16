@@ -26,7 +26,7 @@ function edit(file, pairs) {
   }
   save(file, content);
 }
-const local = "http://127.0.0.1:49718";
+const origin = "crate::modules::codex_oauth::webview_fixture::origin()";
 const src = "src-tauri/src/";
 const mod = src + "modules/";
 const fixture = ".github/ci/webview-flow/";
@@ -41,15 +41,24 @@ edit(mod + "codex_oauth.rs", [
   // generated, hinted authorization URL. No external page can navigate.
   ['        "Codex OAuth",\n        parsed,', '        "Offline WebView2 test",\n        webview_fixture::local_page(parsed),'],
   ['let allowed = matches!(url.scheme(), "https" | "about");',
-    'let allowed = url.origin().ascii_serialization() == "' + local + '" || url.as_str() == "about:blank";'],
+    'let allowed = url.origin().ascii_serialization() == webview_fixture::origin() || url.as_str() == "about:blank";'],
 ]);
 edit(mod + "codex_login_fields.rs", [
   ['url.scheme() == "https"', 'url.scheme() == "http"'],
   ['Some("auth.openai.com")', 'Some("127.0.0.1")'],
-  ['url.port().is_none()', 'url.port() == Some(49718)'],
+  ['url.port().is_none()', 'url.origin().ascii_serialization() == ' + origin],
 ]);
-edit(mod + "codex_login_autofill.rs", [["https://auth.openai.com", local]]);
+// Use the exact same ephemeral origin for native and DOM checks.
+const fieldSource = 'let fields = FIELDS.replace("https://auth.openai.com", ' + origin + ');';
+edit(mod + "codex_login_autofill.rs", [
+  ['let inspect = format!(', fieldSource + '\n        let inspect = format!('],
+  ['let require_email = self.email.is_some();',
+    'let require_email = self.email.is_some();\n        ' + fieldSource + '\n        let local = ' + origin + ';'],
+  ["location.origin !== 'https://auth.openai.com'", "location.origin !== '{local}'"],
+  ['({FIELDS})(); const target', '({fields})(); const target'],
+  ['({FIELDS})(); return {clock}', '({fields})(); return {clock}'],
+]);
 edit("extensions/edge/login-fields.js", [
-  ["https://auth.openai.com", local], ['current.protocol !== "https:"', 'current.protocol !== "http:"'],
+  ['current.protocol !== "https:"', 'current.protocol !== "http:"'],
 ]);
 console.log("WebView2 fixture source boundaries checked. No hosted login or token exchange.");

@@ -11,6 +11,12 @@ const PASSWORD: &str = "offline-only-中文!";
 const VECTOR: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 const CODE: &str = "offline-receipt-only";
 
+static ORIGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(crate) fn origin() -> &'static str {
+    ORIGIN.get().expect("local server must be running")
+}
+
 pub(super) fn local_page(hosted: Url) -> Url {
     let (_, inner) = hosted
         .query_pairs()
@@ -20,7 +26,7 @@ pub(super) fn local_page(hosted: Url) -> Url {
     assert!(url
         .query_pairs()
         .any(|(key, value)| key == "login_hint" && value == EMAIL));
-    Url::parse("http://127.0.0.1:49718/log-in").unwrap()
+    Url::parse(&format!("{}/log-in", origin())).unwrap()
 }
 
 fn form_server(server: tiny_http::Server, callback: String) {
@@ -81,9 +87,16 @@ pub(crate) fn run() {
     assert!(dir.is_absolute() && !dir.exists());
     assert_eq!(crate::modules::account::resolve_data_dir().unwrap(), dir);
     assert_eq!(crate::modules::account::get_data_dir().unwrap(), dir);
-    // The runner may have an unrelated legacy directory. The fixture never
-    // reads it because the explicit data-directory override is asserted above.
-    let server = tiny_http::Server::http("127.0.0.1:49718").unwrap();
+    assert!(!dirs::data_local_dir()
+        .unwrap()
+        .join("com.antigravity.cockpit-tools")
+        .exists());
+    // Keep the OS-assigned port bound from discovery through the last page.
+    let socket = TcpListener::bind(("127.0.0.1", 0)).expect("bind test listener");
+    ORIGIN
+        .set(format!("http://{}", socket.local_addr().unwrap()))
+        .unwrap();
+    let server = tiny_http::Server::from_listener(socket, None).expect("start form server");
     thread::spawn(|| {
         thread::sleep(Duration::from_secs(55));
         eprintln!("WEBVIEW: timed out before the desktop received a callback");
