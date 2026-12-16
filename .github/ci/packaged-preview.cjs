@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
+const {execFileSync} = require('node:child_process');
 const {createHash,createHmac} = require('node:crypto');
 const {setTimeout:wait} = require('node:timers/promises');
 const env = process.env;
@@ -30,6 +31,27 @@ console.log('Verified preview',meta.source,sha(exe));
 const root = fs.mkdtempSync(path.join(temp,'ui-check-'));
 const data = path.join(root,'Cockpit Tools Preview','Data');
 const details = path.join(data,'codex_accounts');
+// Microsoft documents an application-scoped value as an alternative to a
+// process environment flag. Only set it on this disposable hosted machine.
+function configureTestProcess(port) {
+  const cmd=String.raw`
+    $ErrorActionPreference='Stop'
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {throw 'Hosted Windows only'}
+    $key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments')
+    try {
+      $name='cockpit-tools.exe'
+      $arg='--remote-debugging-port='+$env:PREVIEW_TEST_PORT
+      if ($env:PREVIEW_TEST_DONE -eq 'yes') {
+        if ($key.GetValue($name) -cne $arg) {throw 'Value changed'}
+        $key.DeleteValue($name)
+      } else {
+        if ($key.GetValueNames() -contains $name) {throw 'Existing configuration'}
+        $key.SetValue($name,$arg)
+      }
+    } finally { $key.Dispose() }
+  `;
+  return done=>execFileSync('pwsh',['-NoProfile','-Command',cmd],{stdio:'pipe',env:{...env,PREVIEW_TEST_PORT:String(port),PREVIEW_TEST_DONE:done?'yes':'no'}});
+}
 const group = 'Preview test group';
 const a = ['amber-ui@example.invalid','offline-first-qa','JBSWY3DPEHPK3PXP'];
 const b = ['birch-ui@example.invalid','offline-second-qa','GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'];
@@ -56,9 +78,10 @@ async function run(phase){
   await new Promise((resolve,reject)=>socket.once('error',reject).listen(0,'127.0.0.1',resolve));
   const port=socket.address().port;
   await new Promise(resolve=>socket.close(resolve));
+  const configure=configureTestProcess(port);
+  configure(false);
   const child=spawn(exe,[],{cwd:folder,windowsHide:true,stdio:'ignore',env:{
-    ...env,LOCALAPPDATA:root,WEBVIEW2_USER_DATA_FOLDER:profile,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port
+    ...env,LOCALAPPDATA:root,WEBVIEW2_USER_DATA_FOLDER:profile
   }});
   let browser,page;
   const stopped = new Promise(resolve=>child.once('exit',resolve));
@@ -215,6 +238,7 @@ async function run(phase){
     if(browser) await browser.close().catch(()=>{});
     if(child.exitCode===null)child.kill();
     await Promise.race([stopped,wait(5000)]);
+    configure(true);
   }
 }
 (async()=>{
