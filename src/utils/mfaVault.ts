@@ -270,16 +270,21 @@ function buildMfaTotp(rawSecret: string): OTPAuth.TOTP | null {
 
   const secretMatch = raw.match(/(?:^|[?&])secret=([^&\s]+)/i);
   if (secretMatch?.[1]) {
-    const secretPart = normalizeStrictBase32(decodeURIComponent(secretMatch[1]));
+    let decodedSecret: string;
+    try {
+      decodedSecret = decodeURIComponent(secretMatch[1]);
+    } catch {
+      return null;
+    }
+    const secretPart = normalizeStrictBase32(decodedSecret);
     if (secretPart) {
       const periodMatch = raw.match(/(?:^|[?&])period=(\d+)/i);
       const digitsMatch = raw.match(/(?:^|[?&])digits=(\d+)/i);
       const algorithmMatch = raw.match(/(?:^|[?&])algorithm=([^&\s]+)/i);
       const period = Number(periodMatch?.[1] || 30);
       const digits = Number(digitsMatch?.[1] || 6);
-      const algorithm = parseAlgorithm(decodeURIComponent(algorithmMatch?.[1] || ''));
-
       try {
+        const algorithm = parseAlgorithm(decodeURIComponent(algorithmMatch?.[1] || ''));
         return new OTPAuth.TOTP({
           secret: OTPAuth.Secret.fromBase32(secretPart),
           period: Number.isFinite(period) && period > 0 ? period : 30,
@@ -358,11 +363,11 @@ export function exportGoogleAuthenticatorMigrationUris(
   return batches.map((items, index) => ({ uri: encode(items, index, batches.length), count: items.length }));
 }
 
-export function getMfaOtpToken(secret: string): string {
+export function getMfaOtpToken(secret: string, timestamp = Date.now()): string {
   const totp = buildMfaTotp(secret);
   if (!totp) return '';
   try {
-    return totp.generate();
+    return totp.generate({ timestamp });
   } catch {
     return '';
   }

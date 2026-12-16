@@ -203,14 +203,8 @@ export function getCodexAccountNoteTitle(
   account: CodexAccount,
   fallback: string,
 ): string {
-  return (
-    account.account_note?.trim() ||
-    account.two_factor_secret?.trim() ||
-    account.account_password?.trim() ||
-    account.phone_number?.trim() ||
-    account.mail_url?.trim() ||
-    fallback
-  );
+  // This text is visible outside the editor in tooltips and action menus.
+  return account.account_note?.trim() || fallback;
 }
 
 export function formatCodexAccountNoteMailPreviewTime(timestamp: number): string {

@@ -10,7 +10,7 @@ import { useEscCloseTopmost } from "../hooks/useEscClose";
 import { useCodexTagGroupLayout } from "../hooks/useCodexTagGroupLayout";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import "./CodexAccountDialogs.css";
-import { Plus, RefreshCw, Upload, Trash2, X, Globe, Power, Copy, Check, Play, RotateCw, CircleAlert, Info, Rows3, LayoutGrid, List, Search, ArrowDownWideNarrow, ArrowUp, ArrowDown, GripVertical, Tag, Eye, EyeOff, BookOpen, FileText, ExternalLink, FolderOpen, FolderPlus, LogOut, Terminal, ChevronDown, BarChart3 } from "lucide-react";
+import { Plus, ClipboardPaste, RefreshCw, Upload, Trash2, X, Globe, Power, Copy, Check, Play, RotateCw, CircleAlert, Info, Rows3, LayoutGrid, List, Search, ArrowDownWideNarrow, ArrowUp, ArrowDown, GripVertical, Tag, Eye, EyeOff, BookOpen, FileText, ExternalLink, FolderOpen, FolderPlus, LogOut, Terminal, ChevronDown, BarChart3 } from "lucide-react";
 import * as codexLocalAccessService from "../services/codexLocalAccessService";
 import { TagEditModal } from "../components/TagEditModal";
 import { ExportJsonModal } from "../components/ExportJsonModal";
@@ -609,6 +609,15 @@ export function CodexAccountsOverviewPanel(
                 <Plus size={14} />
               </button>
               <button
+                type="button"
+                className="btn btn-secondary icon-only"
+                onClick={() => openCodexAddModal("import")}
+                title={t("codex.token.pasteShortcut")}
+                aria-label={t("codex.token.pasteShortcut")}
+              >
+                <ClipboardPaste size={14} />
+              </button>
+              <button
                 className="btn btn-secondary icon-only"
                 onClick={() => { void planOverview.reload(); handleRefreshAll(); }}
                 disabled={refreshingAll || planOverview.loading || overviewAccounts.length === 0}
@@ -834,6 +843,7 @@ export function CodexAccountsOverviewPanel(
               <div
                 style={{
                   display: "flex",
+                  flexWrap: "wrap",
                   gap: "12px",
                   justifyContent: "center",
                   marginTop: "16px",
@@ -845,6 +855,14 @@ export function CodexAccountsOverviewPanel(
                 >
                   <Plus size={16} />
                   {t("common.shared.addAccount", "添加账号")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => openCodexAddModal("import")}
+                >
+                  <ClipboardPaste size={16} />
+                  {t("codex.token.pasteShortcut")}
                 </button>
                 {recycleBinButton}
                 <button
@@ -2321,9 +2339,17 @@ export function CodexAccountsOverviewPanel(
                             </button>
                           </div>
                           {pendingOAuthFieldErrors.email ? (
-                            <span className="codex-account-note-field-error">
-                              {pendingOAuthFieldErrors.email}
-                            </span>
+                            <>
+                              <span className="codex-account-note-field-error" role="alert">
+                                {pendingOAuthFieldErrors.email}
+                              </span>
+                              {props.pendingOAuthHasNoteDetails && (
+                                <button type="button" className="btn btn-secondary btn-sm"
+                                  disabled={activeAccountNoteSaving} onClick={props.savedLoginPicker.clearDraftDetails}>
+                                  {t("codex.pendingAuth.clearDraftDetails")}
+                                </button>
+                              )}
+                            </>
                           ) : null}
                         </>
                       ) : (
@@ -2445,6 +2471,9 @@ export function CodexAccountsOverviewPanel(
                           type={
                             accountNotePasswordVisible ? "text" : "password"
                           }
+                          autoComplete="off"
+                          spellCheck={false}
+                          autoCapitalize="off"
                           value={activeAccountNoteForm.accountPassword}
                           onChange={(event) => {
                             updateActiveAccountNoteForm({
@@ -2522,6 +2551,9 @@ export function CodexAccountsOverviewPanel(
                               : ""
                           }`}
                           type={accountNoteSecretVisible ? "text" : "password"}
+                          autoComplete="off"
+                          spellCheck={false}
+                          autoCapitalize="off"
                           value={activeAccountNoteForm.twoFactorSecret}
                           onChange={(event) => {
                             updateActiveAccountNoteForm({
@@ -2955,7 +2987,8 @@ export function CodexAccountsOverviewPanel(
                     <button
                       className="btn btn-primary"
                       onClick={accountNoteReadStatus === 'failed' ? retryAccountNoteRead : () => void handleSubmitAccountNote()}
-                      disabled={activeAccountNoteSaving || accountNoteReadStatus === 'loading'}
+                      disabled={activeAccountNoteSaving || accountNoteReadStatus === 'loading' ||
+                        (activeAccountNoteMode === "pendingOAuth" && Boolean(pendingOAuthFieldErrors.email))}
                     >
                       {activeAccountNoteSaving
                         ? t("common.saving", "保存中...")
