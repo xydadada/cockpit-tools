@@ -82,7 +82,7 @@ function Read-RecordSet {
   }
   ($files.Name | Sort-Object) -join ','
 }
-foreach($part in 1,2){
+foreach($part in 1,2,3){
   $step="launch $part"
   $script:window=$null
   $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $isolated ('webview-'+$part)
@@ -143,7 +143,7 @@ foreach($part in 1,2){
     if($part -eq 1){$original=$records}
     elseif($original -cne $records){throw 'Record IDs changed'}
     Confirm-Checkpoint "two encrypted records with stable IDs and SQLite index $part"
-    if($part -eq 2){
+    if($part -ge 2){
       $step='account picker'
       Invoke-PreviewElement (Find-PreviewElement '^OAuth (Authorization|授权)$' 'Button')
       $search=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
@@ -158,12 +158,44 @@ foreach($part in 1,2){
       $step='select the single result'
       Invoke-PreviewElement $single[0]
       $null=Find-PreviewElement 'Change account|更换账号' 'Button'
-      Confirm-Checkpoint 'found saved group and selected one account after restart'
+      Confirm-Checkpoint "selected a saved account after restart $part"
+      $step='edit selected record'
+      Invoke-PreviewElement (Find-PreviewElement '^(Edit login details|编辑登录信息)$' 'Button')
+      $note=Find-PreviewElement '其他备注|Other notes|Other Notes|Other note' 'Edit|Document'
+      $marker='Preview note saved on second launch'
+      if($part -eq 2){
+        Set-PreviewInput $note $marker
+        Invoke-PreviewElement (Find-PreviewElement '^(Save|保存)$' 'Button')
+        Start-Sleep -Milliseconds 500
+        if(Find-PreviewElement '其他备注|Other notes|Other note' 'Edit|Document' 1){throw 'Editor did not close'}
+        Confirm-Checkpoint 'saved a note without editing credentials'
+      }else{
+        if($note.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $marker){throw 'Note did not persist'}
+        Invoke-PreviewElement (Find-PreviewElement '^(Cancel|取消)$' 'Button')
+        Confirm-Checkpoint 'saved note survived another process restart and duplicate import'
+      }
       $step='test vector'
-      Invoke-PreviewElement (Find-PreviewElement 'Current code|当前验证码' 'Button')
+      $toggle=Find-PreviewElement '^(Current code|当前验证码)$' 'Button'
+      if(Find-PreviewElement '^\d{6}$' 'Text' 1) {throw 'Unexpected revealed code'}
+      Confirm-Checkpoint "code hidden before explicit reveal $part"
+      Invoke-PreviewElement $toggle
       $verified=@{}
-      for($n=0;$n -lt 50;$n++){
+      $sawHidden=$false
+      $startedPeriod=$null
+      $sawNext=$false
+      $watch=[Diagnostics.Stopwatch]::StartNew()
+      while($watch.Elapsed.TotalSeconds -lt 47){
         $seconds=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $period=[math]::Floor($seconds/30)
+        if($part -eq 2 -and $null -ne $startedPeriod -and $period -eq $startedPeriod -and $seconds%30 -in 28,29) {
+          $hidden=Find-PreviewElement '^••••••$' 'Text' 1
+          $visible=Find-PreviewElement '^\d{6}$' 'Text' 1
+          if([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -eq $seconds){
+            if($visible){throw 'Old code was visible near expiry'}
+            # Chromium may omit the aria-hidden placeholder.
+            if(Find-PreviewElement '^(Current code|当前验证码)$' 'Button' 1){$sawHidden=$true}
+          }
+        }
         if(($seconds%30) -in (1..25)){
           $key=[Text.Encoding]::ASCII.GetBytes('12345678901234567890')
           $hmac=[Security.Cryptography.HMACSHA1]::new($key)
@@ -177,13 +209,21 @@ foreach($part in 1,2){
           $expected=(([BitConverter]::ToUInt32($bytes,0) -band 0x7fffffff)%1000000).ToString('D6')
           $shown=Find-PreviewElement ('^'+$expected+'$') 'Text' 1
           $timer=Find-PreviewElement ('^'+(30-$seconds%30)+'(s| 秒|秒)$') 'Text' 1
-          if($shown -and $timer){$verified[$seconds]=$true}
-          if($verified.Count -ge 2){break}
+          if($shown -and $timer){
+            if($null -eq $startedPeriod){$startedPeriod=$period}
+            $verified[$seconds]=$true
+            if($period -gt $startedPeriod -and $sawHidden){$sawNext=$true}
+          }
+          if($verified.Count -ge 2 -and ($part -eq 3 -or $sawNext)){break}
         }
         Start-Sleep -Milliseconds 220
       }
       if($verified.Count -lt 2){throw 'Expected independent code and timer'}
-      Confirm-Checkpoint 'independent public vector and countdown matched on two ticks'
+      Confirm-Checkpoint "independent public vector and countdown matched on two ticks $part"
+      if($part -eq 2) {
+        if(!$sawHidden -or !$sawNext){throw 'Incomplete rollover'}
+        Confirm-Checkpoint 'old value not displayed near expiry and next period matched independently'
+      }
       $step='switch account'
       Invoke-PreviewElement (Find-PreviewElement 'Change account|更换账号' 'Button')
       $null=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
