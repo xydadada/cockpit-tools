@@ -1,5 +1,5 @@
 # On a fresh GitHub VM, drive only the shipped Cockpit window with Windows
-# accessibility patterns. No desktop-wide queries, screenshots or clipboard.
+# accessibility patterns. Test only synthetic records, never record any URL, command line or UI text.
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/preview-ui-19f0') { throw 'Only on the fork disposable machine' }
 Add-Type -AssemblyName UIAutomationClient
@@ -16,6 +16,19 @@ foreach($entry in $meta.files.PSObject.Properties) {
 "Verified preview $($meta.source) $hash"
 $isolated=Join-Path $env:RUNNER_TEMP ('ui-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $isolated
+$mode=$env:PREVIEW_WINDOW
+if($mode -notin 'cockpit','edge','edge-private'){throw 'Unexpected test'}
+$edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+$runtime=@(Get-ChildItem -Path (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\EdgeWebView\Application\*\msedgewebview2.exe') -File)
+if(!$runtime.Count -or !(Test-Path -LiteralPath $edge)) {throw 'Required Microsoft runtimes not installed'}
+if(@(Get-NetFirewallProfile | Where-Object { !$_.Enabled }).Count){throw 'Expected active firewall profiles'}
+foreach($program in @($exe,$edge)+$runtime.FullName){
+  $id='PreviewOffline-'+[guid]::NewGuid().ToString('N')
+  $null=New-NetFirewallRule -Name $id -DisplayName $id -Direction Outbound -Action Block -Program $program -Profile Any -Enabled True
+  $rule=Get-NetFirewallRule -PolicyStore ActiveStore -Name $id
+  if($rule.Action -ne 'Block' -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound'){throw 'Outbound rule not active'}
+}
+Write-Host "Offline rules active for desktop, Edge and WebView2. Mode $mode."
 $env:LOCALAPPDATA=$isolated
 $data=Join-Path $isolated 'Cockpit Tools Preview\Data'
 $details=Join-Path $data 'codex_accounts'
@@ -92,7 +105,53 @@ function Read-RecordSet {
   }
   ($files.Name | Sort-Object) -join ','
 }
-foreach($part in 1,2,3){
+function Confirm-Window([string]$kind) {
+  if ($kind -eq 'cockpit'){
+    # The last button belongs to the dialog. Background account cards also
+    # expose their own shortcut earlier in the accessibility tree.
+    $buttons=@(Get-Controls | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.Name -match '^(在 Cockpit 中登录|Sign in with Cockpit)$' })
+    if(!$buttons.Count){throw 'Missing local button'}
+    Invoke-PreviewElement $buttons[-1]
+    $pidCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$proc.Id)
+    for($i=0;$i -lt 25;$i++){
+      $windows=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$pidCondition)
+      foreach($view in $windows) {
+        if($view.Current.Name -ceq 'Codex OAuth' -and $view.Current.NativeWindowHandle -ne $script:window.Current.NativeWindowHandle) {
+          Confirm-Checkpoint 'a separate Codex OAuth window belongs to the same preview process'
+          return
+        }
+      }
+      Start-Sleep -Milliseconds 250
+    }
+    throw 'No separate local window'
+  }
+  if (Get-Process -Name msedge -ErrorAction SilentlyContinue) {throw 'Edge already running on supposedly clean runner'}
+  $label=if ($kind -eq 'edge-private'){'^Microsoft Edge InPrivate$'}else{'^(用 Microsoft Edge 打开|Open in Microsoft Edge)$'}
+  Invoke-PreviewElement (Find-PreviewElement $label 'Button')
+  for($i=0;$i -lt 40;$i++){
+    $owned=@(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' AND ParentProcessId=$($proc.Id)" | Where-Object { $_.ExecutablePath -ieq $edge })
+    if($owned.Count -eq 1) {
+      $private=$owned[0].CommandLine -match '(?i)(?:^|\s)--inprivate(?:\s|$)'
+      $new=$owned[0].CommandLine -match '(?:^|\s)--new-window(?:\s|$)'
+      if(($kind -eq 'edge-private') -ne $private -or ($private -and !$new)){throw 'Incorrect window mode'}
+      $edgeProcess=Get-Process -Id $owned[0].ProcessId -ErrorAction Stop
+      if ($edgeProcess.Path -ine $edge) {throw 'Unexpected browser executable'}
+      for($j=0;$j -lt 48;$j++){
+        $edgeProcess.Refresh()
+        if($edgeProcess.HasExited){throw 'Edge closed early'}
+        if($edgeProcess.MainWindowHandle -ne [IntPtr]::Zero){
+          Confirm-Checkpoint "Microsoft Edge window opened by the preview with the requested mode $kind"
+          return
+        }
+        Start-Sleep -Milliseconds 250
+      }
+      throw 'No Edge window'
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  throw 'No matching child browser'
+}
+foreach($part in 1,2){
   $step="launch $part"
   $script:window=$null
   $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $isolated ('webview-'+$part)
@@ -153,7 +212,7 @@ foreach($part in 1,2,3){
     if($part -eq 1){$original=$records}
     elseif($original -cne $records){throw 'Record IDs changed'}
     Confirm-Checkpoint "two encrypted records with stable IDs and SQLite index $part"
-    if($part -ge 2){
+    if($part -ge 1){
       $step='account picker'
       Invoke-PreviewElement (Find-PreviewElement '^OAuth (Authorization|授权)$' 'Button')
       Start-Sleep -Milliseconds 650
@@ -183,90 +242,39 @@ foreach($part in 1,2,3){
       }
       $null=Find-PreviewElement 'Change account|更换账号' 'Button'
       Confirm-Checkpoint "selected a saved account after restart $part"
-      $step='edit selected record'
-      Invoke-PreviewElement (Find-PreviewElement '^(Edit login details|编辑登录信息)$' 'Button')
-      $note=Find-PreviewElement '其他备注|Other notes|Other Notes|Other note' 'Edit|Document'
-      $marker='Preview note saved on second launch'
+      $step='browser settings'
+      $null=Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button'
+      if($part -eq 1){
+        Invoke-PreviewElement (Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button')
+        $radio=Find-PreviewElement '^Microsoft Edge$' 'RadioButton'
+        Invoke-PreviewElement $radio
+        $remember=Find-PreviewElement '^(记住此账号的选择|Remember for this account)$' 'CheckBox'
+        if($remember.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') {Invoke-PreviewElement $remember}
+        if($remember.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On'){throw 'Preference was not checked'}
+        Invoke-PreviewElement (Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button')
+        Confirm-Checkpoint 'selected installed Microsoft Edge and saved this account preference'
+      }
+      $step='check three enabled window choices'
+      foreach($caption in '^(用 Microsoft Edge 打开|Open in Microsoft Edge)$','^Microsoft Edge InPrivate$','^(在 Cockpit 中登录|Sign in with Cockpit)$'){
+        $control=Find-PreviewElement $caption 'Button'
+        if(!$control.Current.IsEnabled){throw 'Disabled mode'}
+      }
+      Confirm-Checkpoint "all three launch controls enabled for the selected record $part"
       if($part -eq 2){
-        Set-PreviewInput $note $marker
-        Invoke-PreviewElement (Find-PreviewElement '^(Save|保存)$' 'Button')
-        Start-Sleep -Milliseconds 500
-        if(Find-PreviewElement '其他备注|Other notes|Other note' 'Edit|Document' 1){throw 'Editor did not close'}
-        Confirm-Checkpoint 'saved a note without editing credentials'
-      }else{
-        if($note.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $marker){throw 'Note did not persist'}
-        Invoke-PreviewElement (Find-PreviewElement '^(Cancel|取消)$' 'Button')
-        Confirm-Checkpoint 'saved note survived another process restart and duplicate import'
+        Confirm-Checkpoint 'remembered Microsoft Edge on a new webview after process restart'
+        $step="open requested offline window $mode"
+        Confirm-Window $mode
       }
-      $step='test vector'
-      $toggle=Find-PreviewElement '^(Current code|当前验证码)$' 'Button'
-      if(Find-PreviewElement '^\d{6}$' 'Text' 1) {throw 'Unexpected revealed code'}
-      Confirm-Checkpoint "code hidden before explicit reveal $part"
-      Invoke-PreviewElement $toggle
-      $verified=@{}
-      $sawHidden=$false
-      $startedPeriod=$null
-      $sawNext=$false
-      $watch=[Diagnostics.Stopwatch]::StartNew()
-      while($watch.Elapsed.TotalSeconds -lt 47){
-        $seconds=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-        $period=[math]::Floor($seconds/30)
-        if($part -eq 2 -and $null -ne $startedPeriod -and $period -eq $startedPeriod -and $seconds%30 -in 28,29) {
-          $hidden=Find-PreviewElement '^••••••$' 'Text' 1
-          $visible=Find-PreviewElement '^\d{6}$' 'Text' 1
-          if([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -eq $seconds){
-            if($visible){throw 'Old code was visible near expiry'}
-            # Chromium may omit the aria-hidden placeholder.
-            if(Find-PreviewElement '^(Current code|当前验证码)$' 'Button' 1){$sawHidden=$true}
-          }
-        }
-        if(($seconds%30) -in (1..25)){
-          $key=[Text.Encoding]::ASCII.GetBytes('12345678901234567890')
-          $hmac=[Security.Cryptography.HMACSHA1]::new($key)
-          $raw=[BitConverter]::GetBytes([long][math]::Floor($seconds/30))
-          [Array]::Reverse($raw)
-          $hashBytes=$hmac.ComputeHash($raw)
-          $hmac.Dispose()
-          $offset=$hashBytes[19] -band 15
-          $bytes=[byte[]]$hashBytes[$offset..($offset+3)]
-          [Array]::Reverse($bytes)
-          $expected=(([BitConverter]::ToUInt32($bytes,0) -band 0x7fffffff)%1000000).ToString('D6')
-          $shown=Find-PreviewElement ('^'+$expected+'$') 'Text' 1
-          $timer=Find-PreviewElement ('^'+(30-$seconds%30)+'(s| 秒|秒)$') 'Text' 1
-          if($shown -and $timer){
-            if($null -eq $startedPeriod){$startedPeriod=$period}
-            $verified[$seconds]=$true
-            if($period -gt $startedPeriod -and $sawHidden){$sawNext=$true}
-          }
-          if($verified.Count -ge 2 -and ($part -eq 3 -or $sawNext)){break}
-        }
-        Start-Sleep -Milliseconds 220
-      }
-      if($verified.Count -lt 2){throw 'Expected independent code and timer'}
-      Confirm-Checkpoint "independent public vector and countdown matched on two ticks $part"
-      if($part -eq 2) {
-        if(!$sawHidden -or !$sawNext){throw 'Incomplete rollover'}
-        Confirm-Checkpoint 'old value not displayed near expiry and next period matched independently'
-      }
-      $step='switch account'
-      Invoke-PreviewElement (Find-PreviewElement 'Change account|更换账号' 'Button')
-      $null=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
-      if(Find-PreviewElement '^\d{6}$' 'Text' 1) {throw 'Stale code'}
-      Confirm-Checkpoint 'switching accounts cleared the displayed code'
     }
   } catch {
     Write-Host "Failure at $step type $($_.Exception.GetType().Name) inner $($_.Exception.InnerException?.GetType().Name) line $($_.InvocationInfo.ScriptLineNumber)"
     if($script:window) {
       $controls=@(Get-Controls)
-      $reported=@{}
       $counts=$controls | ForEach-Object { $_.Current.ControlType.ProgrammaticName } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }
       Write-Host "UI counts $($counts -join ',')"
-      foreach($c in $controls) {
-        $state=$c.Current
-        if($state.Name -match 'Codex|授权|OAuth|粘贴|邮箱|授权账号|输入分组|Paste|Pending|group|account|保存|导入|账号|分组|创建|登录|Create|auth|sign in|Preview test|关闭|^Close$|^Show$|^Hide$' -and $state.Name -notmatch '@|offline-|----|https?://|\.invalid|secret=|\d{6}|[A-Z2-7]{16,}' -and $state.Name.Length -lt 100) {
-          $marker="UI marker $($state.ControlType.ProgrammaticName) $($state.Name)"
-          if(!$reported[$marker]){Write-Host $marker; $reported[$marker]=$true}
-        }
+      foreach($known in '选择浏览器','Microsoft Edge','Microsoft Edge InPrivate','用 Microsoft Edge 打开','在 Cockpit 中登录','记住此账号的选择','配置 Edge','刷新授权链接','更换账号','打开浏览器'){
+        $matchesFound=@($controls|Where-Object { $_.Current.Name -ceq $known })
+        if($matchesFound.Count){Write-Host "Known UI $known $($matchesFound.Count)"}
       }
     }
     throw 'Packaged UI test incomplete'

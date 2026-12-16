@@ -10,6 +10,12 @@ jobs:
     if: github.repository == 'xydadada/cockpit-tools'
     runs-on: windows-2025
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [cockpit, edge, edge-private]
+    env:
+      PREVIEW_WINDOW: ${{ matrix.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -24,6 +30,6 @@ jobs:
           if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ine 'b7389104faadcd4f1f1e692a55a99da04030d68488b19b639ba6b282fc8d96ef') { throw 'Unexpected preview archive' }
           Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP preview)
           'Archive SHA-256 verified'
-      - name: Check import, grouping, search and countdown after a cold start
+      - name: Verify the selected window with outbound access blocked for the preview and browsers
         shell: pwsh
         run: ./.github/ci/packaged-preview.ps1
