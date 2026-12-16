@@ -2764,13 +2764,15 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
           try {
             const account = await codexService.importCodexPastedLogin(fields);
             if (!account?.id?.trim() || savedIds.has(account.id) ||
-                typeof account.existing !== "boolean" ||
+                typeof account.existing !== "boolean" || typeof account.pending !== "boolean" ||
+                (!account.existing && !account.pending) ||
                 codexLoginEmailKey(account.email) !== codexLoginEmailKey(fields.email)) {
               rejected.push(row);
               continue;
             }
             savedIds.add(account.id);
-            saved.push({ id: account.id, email: account.email, existing: account.existing, line: row.line });
+            saved.push({ id: account.id, email: account.email, existing: account.existing,
+              pending: account.pending, line: row.line });
           } catch (error) {
             // A native error can include an address or input. Show row numbers only.
             if (error === "CODEX_PASTE_CONFLICT") conflicts.push(row.line);
@@ -2778,8 +2780,10 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
           }
         }
         if (current()) setTokenInput(rejected.map(row => row.text).join("\n"));
-        const recent = saved.map(({ id, email, line }) => ({ id, email, line }));
-        if (saved.length && codexAddTargetGroupId) {
+        // Keep the original row order for an explicit launch. A repeat of a
+        // connected login must not move that account into the import group.
+        const recent = saved.filter(row => row.pending).map(({ id, email, line }) => ({ id, email, line }));
+        if (recent.length && codexAddTargetGroupId) {
           try {
             groupFailed = !await assignCodexAccountsToTargetGroup(recent, codexAddTargetGroupId);
           } catch {
@@ -2790,7 +2794,7 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
         }
         if (saved.length) await fetchAccounts({ throwOnError: true });
         if (!current()) return;
-        if (saved.length) await emitAccountsChanged({ platformId: "codex", reason: "pending_oauth" });
+        if (recent.length) await emitAccountsChanged({ platformId: "codex", reason: "pending_oauth" });
         if (!current()) return;
         const skipped = [...preview.skipped, ...saved.filter(row => row.existing).map(row => row.line)]
           .sort((a, b) => a - b);
@@ -2812,7 +2816,7 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
         if (launch) {
           const intended = saved[launch.index];
           const chosen = intended && resolveSavedCodexLogin(useCodexAccountStore.getState().accounts, intended);
-          if (!chosen || !isCodexPendingOAuthAccount(chosen)) {
+          if (!chosen || isCodexPendingOAuthAccount(chosen) !== intended.pending) {
             page.setAddStatus("error");
             page.setAddMessage(t("codex.token.selectionGone"));
             return recent;

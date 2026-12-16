@@ -145,6 +145,46 @@ fn check_callback_storage(root: &Path, first_login: bool) {
     assert!(
         !bytes.contains(PASSWORD) && !bytes.contains(FACTOR) && !bytes.contains("offline-fixture")
     );
+    // Re-import the same batch immediately after authorization and again in
+    // another process. A duplicate must not turn a connected account back into
+    // a draft, update its last-used time, or replace its encrypted details.
+    let prior_index = serde_json::to_value(super::read_saved_account_index().unwrap()).unwrap();
+    let repeated = paste(
+        &EMAIL.to_ascii_lowercase(),
+        PASSWORD,
+        &FACTOR.to_ascii_lowercase(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(repeated).unwrap(),
+        json!({ "id": selected.id, "email": EMAIL, "existing": true, "pending": false })
+    );
+    let other = paste(ALIAS, "alias-fixture", OTHER_FACTOR).unwrap();
+    assert!(other.existing && other.pending && other.id == alias.id);
+    let unindexed = super::save_pending_login_detail(
+        EMAIL,
+        &selected.id,
+        false,
+        super::CodexAccountNoteUpdate {
+            account_password: Some(PASSWORD.into()),
+            two_factor_secret: Some(FACTOR.into()),
+            ..Default::default()
+        },
+        true,
+        |_| panic!("must not republish an unindexed authorized record"),
+    );
+    assert_eq!(unindexed.err().as_deref(), Some("CODEX_PASTE_CONFLICT"));
+    for (password, factor) in [(EDITED, FACTOR), (PASSWORD, OTHER_FACTOR)] {
+        assert_eq!(
+            paste(EMAIL, password, factor).err().as_deref(),
+            Some("CODEX_PASTE_CONFLICT")
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(super::read_saved_account_index().unwrap()).unwrap(),
+        prior_index
+    );
+    assert!(fs::read_to_string(&selected_path).unwrap() == bytes);
     assert!(fs::read(&other_path).unwrap() == other_bytes);
     assert_eq!(super::collect_account_detail_file_ids().unwrap().len(), 2);
     let group: Value = serde_json::from_str(&groups().snapshot().unwrap().data).unwrap();
@@ -180,7 +220,7 @@ fn run_phase(root: &Path, phase: &str) {
             let response = serde_json::to_value(&first).unwrap();
             assert_eq!(
                 response,
-                json!({ "id": first.id, "email": EMAIL, "existing": false })
+                json!({ "id": first.id, "email": EMAIL, "existing": false, "pending": true })
             );
             let alias = paste(ALIAS, "alias-fixture", OTHER_FACTOR).unwrap();
             assert!(!first.existing && !alias.existing);

@@ -858,7 +858,7 @@ test('paste sends separate note fields only to the local pending account command
     const index = calls.push(command) - 1;
     assert.equal(command, 'import_codex_pasted_login');
     assert.deepEqual(args, expected[index]);
-    return { id: 'row-' + index, email: expected[index].email, existing: false };
+    return { id: 'row-' + index, email: expected[index].email, existing: false, pending: true };
   });
   const events: string[] = [];
   const savedInput: string[] = [];
@@ -959,7 +959,7 @@ test('pasted accounts use local pending notes and open only the selected saved r
       refreshed.set(id, { id, email: id === 'changed' ? 'replacement@example.invalid' : email,
         authorization_status: id === 'active' ? 'active' : 'pending' });
       return { id, email: id === 'wrong' ? 'different@example.invalid' : email,
-        existing: id === 'existing' };
+        existing: id === 'existing', pending: true };
     } },
     page: { setAddMessage(value: string) { messages.push(value); }, setAddStatus() {} },
     fetchAccounts(options: { throwOnError: boolean }) {
@@ -1041,6 +1041,64 @@ test('pasted accounts use local pending notes and open only the selected saved r
   assert.equal(pasteSaving.current, false);
 });
 
+test('re-pasting connected logins skips writes and keeps the original selection across mixed batches', async () => {
+  const fixture = (id: string) => id + '@example.invalid----fixture----JBSWY3DPEHPK3PXP';
+  const active = { id: 'ready', email: 'ready@example.invalid', account_password: 'fixture',
+    authorization_status: 'active', tokens: { access_token: 'fixture' } };
+  const draft = { id: 'draft', email: 'draft@example.invalid', authorization_status: 'pending' };
+  let accounts: unknown[] = [draft, active];
+  const grouped: string[][] = [], opened: string[] = [], messages: string[] = [];
+  let notifications = 0, rejected = '';
+  const save = handler('./useCodexAccountsAccessController.tsx', 'savePastedAccounts', {
+    pasteRevision: { current: 0 }, pasteSaving: { current: false }, ungroupedPaste: [],
+    inspectCodexAccountPaste, parseCodexAccountRow, codexLoginEmailKey, resolveSavedCodexLogin,
+    codexAddTargetGroupId: 'chosen', pastedOAuthTargetRef: { current: null },
+    useCodexAccountStore: { getState: () => ({ accounts }) },
+    isCodexPendingOAuthAccount: (a: CodexAccount) => a.authorization_status === 'pending',
+    openCodexAddModal: (_: string, account: CodexAccount) => opened.push(account.id),
+    codexService: { importCodexPastedLogin: async ({ email }: { email: string }) => {
+      const id = email.split('@')[0];
+      return { id, email, existing: id === 'ready', pending: id === 'draft' };
+    } },
+    page: { setAddStatus() {}, setAddMessage(value: string) { messages.push(value); } },
+    t: (id: string, params?: object) => id + JSON.stringify(params),
+    fetchAccounts() {}, setImporting() {}, setTokenImportProgress() {},
+    setTokenInput(value: string) { rejected = value; },
+    assignCodexAccountsToTargetGroup(rows: { id: string }[]) {
+      grouped.push(Array.from(rows, row => row.id));
+      return true;
+    },
+    emitAccountsChanged() { notifications++; },
+  });
+  const connected = fixture('ready');
+  assert.deepEqual(JSON.parse(JSON.stringify(await save(connected))), []);
+  assert.equal(rejected, '');
+  assert.equal(notifications, 0);
+  assert.match(messages[messages.length - 1], /skippedRows.*"rows":"1"/);
+  assert.deepEqual(grouped, []);
+  assert.deepEqual(opened, []);
+  const mixed = [connected, '', fixture('draft')].join('\n');
+  const recent = await save(mixed);
+  assert.deepEqual(JSON.parse(JSON.stringify(recent)), [{ id: draft.id, email: draft.email, line: 3 }]);
+  assert.deepEqual(grouped, [['draft']]);
+  assert.match(messages[messages.length - 1], /pasteSaved.*"count":1.*skippedRows.*"rows":"1"/);
+  await save(mixed, { index: 1, mode: 'edge-private' });
+  await save(mixed, { index: 0, mode: 'cockpit' });
+  assert.deepEqual(opened, ['draft', 'ready']);
+  for (const changed of [[], [active, active], [{ ...active, email: draft.email }],
+    [{ ...active, authorization_status: 'pending' }]]) {
+    accounts = changed;
+    await save(connected, { index: 0, mode: 'cockpit' });
+    assert.match(messages[messages.length - 1], /selectionGone/);
+  }
+  await save(fixture('impossible'), { index: 0, mode: 'cockpit' });
+  assert.equal(rejected, fixture('impossible'));
+  assert.match(messages[messages.length - 1], /pasteRejected/);
+  assert.deepEqual(opened, ['draft', 'ready']);
+  assert.deepEqual(grouped, [['draft'], ['draft'], ['draft']]);
+  assert.doesNotMatch(messages.join(' '), /fixture|JBSW|example\.invalid/);
+});
+
 function pasteGroupHarness() {
   const file = './useCodexAccountsAccessController.tsx';
   type Row = Pick<CodexAccount, 'id' | 'email'>;
@@ -1066,7 +1124,7 @@ function pasteGroupHarness() {
       const id = email.split('@')[0];
       state.writes.push(id);
       state.accounts.push({ id, email, authorization_status: 'pending' });
-      return { id, email, existing: false };
+      return { id, email, existing: false, pending: true };
     } },
     t: (key: string) => key,
     page: {

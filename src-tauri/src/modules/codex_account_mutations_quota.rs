@@ -365,6 +365,7 @@ pub struct PastedLoginResult {
     pub id: String,
     pub email: String,
     pub existing: bool,
+    pub pending: bool,
 }
 
 pub fn import_pasted_login(
@@ -400,6 +401,7 @@ pub fn import_pasted_login(
     };
     let (account, existing) = save_pending_oauth_account(email.to_owned(), update, true)?;
     Ok(PastedLoginResult {
+        pending: is_pending_oauth_account(&account),
         id: account.id,
         email: account.email,
         existing,
@@ -567,15 +569,20 @@ fn save_pending_login_detail(
         if account.id != account_id || !account.email.eq_ignore_ascii_case(email) {
             return Err("待授权账号与索引不一致，已停止导入".into());
         }
-        if !is_pending_oauth_account(&account) {
-            return Err(if paste {
-                "CODEX_PASTE_CONFLICT".into()
-            } else {
-                format!("Codex 账号已存在: {}", email)
-            });
+        let pending = is_pending_oauth_account(&account);
+        if !pending && !paste {
+            return Err(format!("Codex 账号已存在: {}", email));
         }
         if paste {
-            if account.account_password != update.account_password
+            // A saved draft keeps its ID after OAuth. A connected account
+            // must have a unique index match to count as a read-only duplicate.
+            // Never restore an unindexed authorized record through paste.
+            if (!pending
+                && (!indexed
+                    || !is_standard_oauth_account(&account)
+                    || !is_oauth_identity_candidate(&account)
+                    || is_chatgpt_plan_account(&account)))
+                || account.account_password != update.account_password
                 || account
                     .two_factor_secret
                     .as_deref()

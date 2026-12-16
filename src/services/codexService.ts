@@ -926,6 +926,7 @@ export interface PastedCodexLogin {
   id: string;
   email: string;
   existing: boolean;
+  pending: boolean;
 }
 
 export function importCodexPastedLogin(fields: {
