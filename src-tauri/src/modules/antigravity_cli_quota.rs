@@ -48,6 +48,7 @@ pub(super) enum QuotaError {
     AuthRequired,
     InvalidGrant,
     VerificationRequired,
+    TosViolation,
     SubscriptionRequired,
     RegionIneligible,
     IdentityMismatch,
@@ -65,6 +66,7 @@ impl QuotaError {
             Self::CliOutdated => "ANTIGRAVITY_QUOTA_CLI_OUTDATED",
             Self::AuthRequired => "ANTIGRAVITY_QUOTA_AUTH_REQUIRED",
             Self::InvalidGrant => "invalid_grant",
+            Self::TosViolation => "TOS_VIOLATION",
             Self::VerificationRequired => "VALIDATION_REQUIRED",
             Self::SubscriptionRequired => "SUBSCRIPTION_REQUIRED",
             Self::RegionIneligible => "ANTIGRAVITY_QUOTA_CLI_REGION_INELIGIBLE",
@@ -171,7 +173,9 @@ fn command_data<T: DeserializeOwned>(
                 .unwrap_or_default();
             let stderr = String::from_utf8_lossy(stderr);
             let message = format!("{error}\n{stderr}").to_ascii_lowercase();
-            return Err(if message.contains("invalid_grant") {
+            return Err(if super::quota::is_tos_denial(&message) {
+                QuotaError::TosViolation
+            } else if message.contains("invalid_grant") {
                 QuotaError::InvalidGrant
             } else if message.contains("validation_required")
                 || message.contains("verify your account")
@@ -400,10 +404,6 @@ fn write_account_profile(
     account: &Account,
 ) -> Result<(), QuotaError> {
     let profile = cli_profile(root);
-    let payload = super::antigravity_credential::build_antigravity_credential_payload(account)
-        .map_err(|_| QuotaError::Io)?;
-    let mut payload: Value = serde_json::from_str(&payload).map_err(|_| QuotaError::Io)?;
-    payload["id_token_email"] = json!(account.email);
     fs::create_dir_all(&profile).map_err(|_| QuotaError::Io)?;
     // Keep the CLI installation stable without persisting credentials, logs, or CLI caches.
     let installation_id =
@@ -413,12 +413,8 @@ fn write_account_profile(
         installation_id.to_string(),
     )
     .map_err(|_| QuotaError::Io)?;
-    let mut file = tempfile::NamedTempFile::new_in(&profile).map_err(|_| QuotaError::Io)?;
-    file.write_all(payload.to_string().as_bytes())
-        .map_err(|_| QuotaError::Io)?;
-    file.persist(profile.join("antigravity-oauth-token"))
-        .map_err(|_| QuotaError::Io)?;
-    Ok(())
+    super::antigravity_credential::write_cli_profile_token(&profile, account)
+        .map_err(|_| QuotaError::Io)
 }
 
 fn verify_profile(path: &Path, email: &str) -> Result<(), QuotaError> {
@@ -553,6 +549,13 @@ pub(super) async fn fetch(
 // Share only the version of the current executable. No lock spans a process
 // launch, and a failed or cancelled probe leaves the cell uninitialized.
 fn version_probe(binary: &Path) -> Arc<OnceCell<String>> {
+    // The wrapper can remain unchanged when its target CLI is upgraded.
+    #[cfg(windows)]
+    if binary.extension().and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
+    {
+        return Arc::default();
+    }
     static LAST: Mutex<Option<(BinaryFingerprint, Arc<OnceCell<String>>)>> = Mutex::new(None);
     let Some(file) = binary_fingerprint(binary).filter(|file| file.modified.is_some()) else {
         return Arc::default();
@@ -685,6 +688,13 @@ async fn fetch_with_cli(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_service_denial_is_not_a_generic_cli_error() {
+        let text = b"This service has been disabled in this account for violation of Terms of Service.";
+        assert!(matches!(command_data::<CreditsData>(b"", text, false, "credits"), Err(QuotaError::TosViolation)));
+        assert!(!matches!(command_data::<CreditsData>(b"", b"Permission denied", false, "credits"), Err(QuotaError::TosViolation)));
+    }
+
     use super::*;
 
     #[cfg(unix)]

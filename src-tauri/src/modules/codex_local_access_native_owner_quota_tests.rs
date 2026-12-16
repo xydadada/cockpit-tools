@@ -1584,6 +1584,24 @@ fn conversation_choice_dialog_rechecks_scope_revision_and_account_metadata() {
     ] {
         assert!(!page.to_string().contains(secret));
     }
+    let mut draft = request.clone();
+    draft["threadId"] = Value::Null;
+    let draft_page = fixture_dialog(&profile, draft.clone());
+    let reference = draft_page["members"]["items"][0]["reference"].as_str().unwrap();
+    assert_ne!(items[0]["reference"], reference);
+    draft["choice"]["target"] = json!(format!("draft:{reference}"));
+    draft["choice"]["revision"] = json!(0);
+    assert!(parse_query(&draft).is_none());
+    let created = uuid::Uuid::new_v4().to_string();
+    draft["threadId"] = json!(created);
+    let bound = fixture_dialog(&profile, draft.clone());
+    assert_eq!(bound["accountChoice"]["revision"], 1, "{bound}");
+    let mut created_view = overview.clone();
+    created_view["threadId"] = json!(created);
+    assert_eq!(fixture_dialog(&profile, created_view)["accountChoice"], bound["accountChoice"]);
+    draft["choice"]["revision"] = json!(1);
+    assert!(parse_query(&draft).is_none());
+
     let mut next = request.clone();
     next["choice"]["page"] = json!(1);
     let next_page = fixture_dialog(&profile, next);
@@ -1980,4 +1998,82 @@ async fn service_availability_preview_and_routing_ignore_unrelated_account_files
     assert_eq!(read().unwrap().openai_api_key, account.openai_api_key);
     codex_account::delete_account_file(&account.id).unwrap();
     assert!(read().is_none());
+}
+
+#[tokio::test]
+async fn provider_search_responses_http_preserves_only_negotiated_discovery_and_history() {
+    let (root, mut bridge, _) = fixture(None);
+    let model = "gpt-6.3-astra";
+    bridge.collection_override.as_mut().unwrap().account_ids = vec!["pool-b".into()];
+    bridge
+        .account_overrides
+        .get_mut("pool-b")
+        .unwrap()
+        .api_model_catalog = vec![model.into()];
+    let mut gateway = start_owner_quota_http(root.path(), bridge).await;
+    let base = format!("{}/pool-b", gateway.host.upstream);
+    {
+        let mut bridge = gateway.host.bridge.lock().await;
+        bridge
+            .account_overrides
+            .get_mut("pool-b")
+            .unwrap()
+            .api_base_url = Some(base.clone());
+    }
+    for enabled in [true, false] {
+        crate::modules::codex_provider_tool_search::fixture(
+            &base,
+            "fixture-unused-api-key",
+            "responses",
+            json!({"data":[{"id":model,"supports_search_tool":enabled}]}),
+        );
+        let models: Value = gateway
+            .client
+            .get(format!("http://{}/v1/models", gateway.service.addr))
+            .bearer_auth("fixture-primary-key")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let astra = models["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["slug"] == model)
+            .unwrap();
+        assert_eq!(astra["supports_search_tool"], enabled);
+        let thread = uuid::Uuid::new_v4().to_string();
+        let response = gateway.client.post(format!("http://{}/v1/responses",gateway.service.addr))
+            .bearer_auth("fixture-primary-key").header("session-id",&thread).header("thread-id",&thread)
+            .json(&json!({"model":model, "stream":false,
+                "tools":[{"type":"tool_search","execution":"client"}],
+                "input":[{"type":"message","role":"user","content":"test search"},
+                    {"type":"tool_search_call","execution":"client","call_id":"call_test","arguments":{"query":"weather"}},
+                    {"type":"tool_search_output","execution":"client","call_id":"call_test","tools":[]}
+                ]}))
+            .send().await.unwrap();
+        let status = response.status();
+        let output = response.text().await.unwrap();
+        assert!(status.is_success(), "{status} {output}");
+        let calls = gateway.calls.lock().unwrap();
+        let body = &calls.last().unwrap().1;
+        assert_eq!(body["tools"][0]["type"] == "tool_search", enabled);
+        for kind in ["tool_search_call", "tool_search_output"] {
+            assert_eq!(
+                body["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["type"] == kind),
+                enabled
+            );
+        }
+    }
+    gateway
+        .service
+        .shutdown(GATEWAY_SHUTDOWN_TIMEOUT)
+        .await
+        .unwrap();
 }

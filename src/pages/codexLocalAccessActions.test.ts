@@ -1,3 +1,4 @@
+import { guideAdded } from '../components/account-guide/model';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -89,7 +90,7 @@ function dialogImportHarness() {
   const completed: number[] = [];
   const closed: number[] = [];
   const context = {
-    beginDialogImport, pasteRevision, importDraftRevision,
+    beginDialogImport, pasteRevision, importDraftRevision, guideAdded,
     page: { setAddStatus: (value: string) => status.push(value), setAddMessage() {} },
     setCompletedImportRevision: (revision: number) => completed.push(revision),
     closeAddModal: () => closed.push(pasteRevision.current),

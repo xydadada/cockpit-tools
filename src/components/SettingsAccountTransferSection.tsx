@@ -255,7 +255,8 @@ export function SettingsAccountTransferSection({
   const [backupPlatformFilter, setBackupPlatformFilter] = useState<PlatformId | 'all'>('all');
   const [backupRetentionInput, setBackupRetentionInput] = useState('15');
   const [backupDirectorySaving, setBackupDirectorySaving] = useState(false);
-  const [backupCleanupRunning, setBackupCleanupRunning] = useState(false);
+  const [backupCleanup, setBackupCleanup] = useState<'repair' | 'behavior' | null>(null);
+  const backupCleanupRunning = backupCleanup !== null;
   const [backupMigrationPreview, setBackupMigrationPreview] =
     useState<BackupDirectoryMigrationPreview | null>(null);
   const [backupMigrationProgress, setBackupMigrationProgress] =
@@ -1203,17 +1204,19 @@ export function SettingsAccountTransferSection({
   }, [backupDirectorySaving]);
   useEscCloseTopmost(topTransferDialog === 'migrationProgress', closeBackupMigrationProgress, migrationProgressDialogRef);
 
-  const handleCleanupBehaviorBackups = useCallback(async () => {
+  const handleCleanupBehaviorBackups = useCallback(async (repairOnly = false) => {
     if (backupCleanupRunning) return;
-    const confirmed = window.confirm(t('settings.transfer.backup.behaviorCleanupConfirm'));
+    const confirmed = window.confirm(repairOnly
+      ? t('settings.transfer.backup.repairConfirm', { size: formatFileSize(backupUsage?.repair_reclaimable_bytes ?? 0) })
+      : t('settings.transfer.backup.behaviorCleanupConfirm'));
     if (!confirmed) return;
-    setBackupCleanupRunning(true);
+    setBackupCleanup(repairOnly ? 'repair' : 'behavior');
     setBackupFeedback({
       tone: 'loading',
       text: t('settings.transfer.backup.feedback.behaviorCleaning'),
     });
     try {
-      const result = await cleanupBehaviorBackups();
+      const result = await cleanupBehaviorBackups(repairOnly);
       await loadAutoBackupState(true);
       setBackupFeedback({
         tone: 'success',
@@ -1230,9 +1233,9 @@ export function SettingsAccountTransferSection({
         }),
       });
     } finally {
-      setBackupCleanupRunning(false);
+      setBackupCleanup(null);
     }
-  }, [backupCleanupRunning, loadAutoBackupState, t]);
+  }, [backupCleanupRunning, backupUsage, loadAutoBackupState, t]);
 
   const backupSelection = backupSettings
     ? getSelectionFromAutoBackupSettings(backupSettings)
@@ -2119,7 +2122,26 @@ export function SettingsAccountTransferSection({
                       {t('settings.transfer.backup.usageEmpty')}
                     </div>
                   )}
+                  {backupUsage?.entries.some((entry) => entry.source === 'codexRepair') && (
+                    <div className="settings-backup-manager-desc">
+                      {t('settings.transfer.backup.repairUsage', {
+                        size: formatFileSize(backupUsage.repair_reclaimable_bytes),
+                      })}
+                    </div>
+                  )}
                   <div className="settings-backup-item-actions">
+                    {backupUsage && backupUsage.repair_reclaimable_bytes > 0 && (
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void handleCleanupBehaviorBackups(true)}
+                        disabled={backupControlsDisabled}
+                      >
+                        {backupCleanup === 'repair'
+                          ? <RefreshCw size={14} className="loading-spinner" />
+                          : <Trash2 size={14} />}
+                        {t('settings.transfer.backup.cleanupRepair')}
+                      </button>
+                    )}
                     <button
                       className="btn btn-secondary btn-sm"
                       onClick={() => {
@@ -2127,7 +2149,7 @@ export function SettingsAccountTransferSection({
                       }}
                       disabled={backupControlsDisabled}
                     >
-                      {backupCleanupRunning ? (
+                      {backupCleanup === 'behavior' ? (
                         <RefreshCw size={14} className="loading-spinner" />
                       ) : (
                         <Trash2 size={14} />

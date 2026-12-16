@@ -271,7 +271,7 @@ test('Antigravity switches quotas and shows only matching chat speed and cache w
 
 test('DeepSeek keeps its native picker hook current when the model payload changes', () => {
   const context = createContext({
-    window: {},
+    window: { electronBridge: { sendMessageFromView: (message: unknown) => message } },
     document: { querySelector: () => null },
   });
   runInContext(`
@@ -280,6 +280,23 @@ test('DeepSeek keeps its native picker hook current when the model payload chang
     update('deepseek-old');
     const parse = JSON.parse;
     update('deepseek-new');
+    update('deepseek-new');
+    const rewrite = window.__cockpitCodexInjection.officialPickerHooks.rewriteOutgoing;
+    for (const [method, id, expected] of [
+      ['thread/resume', 'deepseek-old', 'deepseek-new'],
+      ['thread/resume', 'external-model', 'external-model'],
+      ['turn/start', 'deepseek-old', 'deepseek-old'],
+      ['thread/resume', 'deepseek-new', 'deepseek-new'],
+    ]) {
+      const params = {model:id};
+      rewrite(method, params);
+      if (params.model !== expected) throw new Error(method + ' model mismatch');
+      const bridge = window.electronBridge;
+      const wrapped = bridge.sendMessageFromView({method, params:{model:id}});
+      if (wrapped.params.model !== expected) throw new Error(method + ' bridge model mismatch');
+      const request = bridge.sendMessageFromView({type:'request', request:{method,params:{model:id}}});
+      if (request.request.params.model !== expected) throw new Error(method + ' request model mismatch');
+    }
     if (parse !== JSON.parse) throw new Error('picker hook was installed twice');
   `, context);
   const models = runInContext(`JSON.parse('{"models":[{"slug":"deepseek-old","display_name":"Old"}]}').models`, context);

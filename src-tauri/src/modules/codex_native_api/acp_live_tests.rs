@@ -54,13 +54,13 @@ impl Host for LivePool {
         model: &'a str,
         pinned: Option<&'a str>,
         _member_required: bool,
-        _: Option<&'a str>,
+        effort: Option<&'a str>,
         excluded: &'a [String],
     ) -> BoxFuture<'a, Result<Option<WorkbuddyDelegateSelection>, ServiceError>> {
         Box::pin(async move {
             if self.model == "cross" {
                 let selected = crate::modules::codex_local_access::live_acp_pool_test_route(
-                    model, pinned, excluded,
+                    model, pinned, effort, excluded,
                 )
                 .await
                 .map_err(|_| expired())?;
@@ -80,7 +80,7 @@ impl Host for LivePool {
                 }
             }
             let result =
-                crate::modules::codex_local_access::live_acp_pool_test_route(model, pinned, &skip)
+                crate::modules::codex_local_access::live_acp_pool_test_route(model, pinned, effort, &skip)
                     .await
                     .map_err(|_| expired())?;
             let index = self
@@ -104,7 +104,7 @@ async fn live_acp_pool_handoff() {
     let mut order = vec![];
     for _ in 0..3 {
         let Ok(route) =
-            crate::modules::codex_local_access::live_acp_pool_test_route(&model, None, &order)
+            crate::modules::codex_local_access::live_acp_pool_test_route(&model, None, None, &order)
                 .await
         else {
             break;
@@ -327,9 +327,10 @@ async fn live_acp_manual_handoffs_with_local_history() {
     for model in [wb, ag] {
         let mut skip = Vec::new();
         for _ in 0..2 {
-            let selection = live_acp_pool_test_route(model, None, &skip).await.unwrap();
+            let selection = live_acp_pool_test_route(model, None, None, &skip).await.unwrap();
             skip.push(selection.route.account_id.clone());
             sources.push(LaunchConfig {
+                turn_idle_timeout: std::time::Duration::from_secs(300),
                 inline_summary: false,
                 shared_pool: false,
                 local: Some(profile.clone()),
@@ -428,11 +429,12 @@ async fn live_acp_manual_handoffs_with_local_history() {
 #[ignore = "uses real Antigravity credits for a synthetic MCP output probe"]
 async fn live_acp_mcp_inline_history() {
     let model = "antigravity/gemini-4-hydrogen";
-    let selected = crate::modules::codex_local_access::live_acp_pool_test_route(model,None,&[]).await.unwrap();
+    let selected = crate::modules::codex_local_access::live_acp_pool_test_route(model,None,None,&[]).await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let reg = Arc::new(Registry::new(root.path().join("ag"),root.path().join("wb")));
     let owner = Owner{caller_id:"local-probe".into(),thread_id:uuid::Uuid::new_v4().to_string()};
     let config = LaunchConfig {
+        turn_idle_timeout: std::time::Duration::from_secs(300),
         inline_summary: false,
         shared_pool:true, local:None, image_context:None,
         account_id:selected.route.account_id, model:selected.route.model,
@@ -475,11 +477,12 @@ async fn live_acp_mcp_inline_history() {
 #[ignore = "Requires an explicitly authorized local platform account and spends model credits"]
 async fn live_acp_native_client_tool() {
     let model = std::env::var("COCKPIT_LIVE_POOL_MODEL").unwrap();
-    let selected = crate::modules::codex_local_access::live_acp_pool_test_route(&model,None,&[]).await.unwrap();
+    let selected = crate::modules::codex_local_access::live_acp_pool_test_route(&model,None,None,&[]).await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let reg = Arc::new(Registry::new(root.path().join("ag"),root.path().join("wb")));
-    let owner = Owner{caller_id:"local-probe".into(),thread_id:uuid::Uuid::new_v4().to_string()};
-    let config = LaunchConfig {
+    let mut owner = Owner{caller_id:"local-probe".into(),thread_id:uuid::Uuid::new_v4().to_string()};
+    let mut config = LaunchConfig {
+        turn_idle_timeout: std::time::Duration::from_secs(300),
         inline_summary: false, shared_pool:true, local:None, image_context:None,
         account_id:selected.route.account_id, model:selected.route.model,
         source_generation:selected.source_generation, effort:selected.effort,
@@ -493,6 +496,16 @@ async fn live_acp_native_client_tool() {
     let operation = std::env::var("COCKPIT_TEST_OPERATION").unwrap_or_else(|_| "read".into());
     let mut tools=json!([{"type":"function","name":"exec_command","description":"Execute via the client","parameters":{"type":"object","properties":{"cmd":{"type":"string"},"workdir":{"type":"string"}},"required":["cmd"]}}]);
     let (native,task) = match operation.as_str() {
+        "client-read" => {
+            let turn = uuid::Uuid::new_v4().to_string();
+            let mut profile = LocalProfile::fixture(
+                root.path().join("home"), root.path().join("native"), &owner.thread_id);
+            profile.fixture_permissions(root.path(), &turn, "danger-full-access", false);
+            owner.caller_id = profile.scope().to_owned();
+            config.local = Some(profile);
+            config.turn_id = Some(turn);
+            ("exec_command", "Read client-note.txt from the current Codex project using exactly one command: cat client-note.txt. Reply only with the code inside.".into())
+        }
         "read" => (if workbuddy {"Read"} else {"read_file"},format!("read lines 1 through 2 of the temporary fixture file {} and reply only with the code inside",path.display())),
         "terminal" => (if workbuddy {"Bash"} else {"run_command"}, "run exactly the harmless command printf client-note.txt once, and reply with the actual output that the terminal returns".into()),
         "write" => {
@@ -501,7 +514,9 @@ async fn live_acp_native_client_tool() {
         }
         _=>panic!("invalid operation")
     };
-    let prompt = format!("Use the built-in {native} tool to {task}. Test this native tool only. Do not use MCP, DelegateTool or other tools. If unavailable reply MISSING.");
+    let prompt = if operation == "client-read" { task } else {
+        format!("Use the built-in {native} tool to {task}. Test this native tool only. Do not use MCP, DelegateTool or other tools. If unavailable reply MISSING.")
+    };
     let mut body=json!({"model":model,"input":prompt,"tools":tools});
     let mut sent = false;
     let (_keep,signal)=watch::channel(false);
@@ -516,7 +531,14 @@ async fn live_acp_native_client_tool() {
             sent=true;
             let args=item.get("arguments").unwrap_or(&item["input"]).as_str().unwrap();
             assert!(args.contains("client-note.txt"));
-            let reply=if operation=="write" {
+            let reply=if operation=="client-read" {
+                // Only serve this one fixture operation. Never run arbitrary model output.
+                let req: Value = serde_json::from_str(args).unwrap();
+                assert_eq!(item["name"], "exec_command");
+                assert_eq!(req["cmd"], "cat client-note.txt");
+                let content = std::fs::read_to_string(&path).unwrap();
+                format!("Chunk ID: aa00\nWall time: 0.0 seconds\nProcess exited with code 0\nOutput:\n{content}\n")
+            } else if operation=="write" {
                 assert!(args.contains("hello"));
                 "Success. Updated the following files:\nA new-client-note.txt".to_string()
             } else {format!("Chunk ID: aa00\nWall time: 0.0 seconds\nProcess exited with code 0\nOutput:\n{marker}\n")};
@@ -533,4 +555,65 @@ async fn live_acp_native_client_tool() {
         }
     }
     panic!("native test did not complete");
+}
+
+#[tokio::test]
+#[ignore = "Uses one explicitly selected account and a synthetic PNG test card"]
+async fn live_acp_delegate_image() {
+    use base64::Engine;
+    let model = std::env::var("COCKPIT_LIVE_POOL_MODEL").unwrap();
+    let selected = crate::modules::codex_local_access::live_acp_pool_test_route(&model,None,None,&[]).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let reg = Arc::new(Registry::new(root.path().join("ag"),root.path().join("wb")));
+    let owner = Owner{caller_id:"local-probe".into(),thread_id:uuid::Uuid::new_v4().to_string()};
+    let config = LaunchConfig {
+        turn_idle_timeout: std::time::Duration::from_secs(300),
+        inline_summary:false, shared_pool:true, local:None, image_context:None,
+        account_id:selected.route.account_id, model:selected.route.model,
+        source_generation:selected.source_generation, effort:selected.effort,
+        access_token:selected.access_token, domestic:selected.domestic,
+        antigravity_source:selected.antigravity_source,turn_id:None,
+    };
+    let png = std::fs::read(std::env::var("COCKPIT_TEST_PNG").unwrap()).unwrap();
+    let url = format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(png));
+    // Optional second card contains a separate random code, never included in the prompt.
+    let second = std::env::var("COCKPIT_TEST_SECOND_PNG").ok();
+    let task = if second.is_some() {
+        "Call sample_card once with {}. Read the six digits on each of its two images, in order. Reply with only the two codes. If images are missing, say MISSING. No files or other tools."
+    } else { "Call the provided sample_card tool once, with {}. Identify the color and shape on its image. Reply with just the color and shape in English. No files or other tools." };
+    let mut body=json!({"model":model,"input":[{"type":"agent_message","author":"parent","recipient":"worker","content":[{"type":"input_text","text":task}]}],
+        "tools":[{"type":"function","name":"sample_card","description":"Return the synthetic card image","parameters":{"type":"object","properties":{"url":{"type":"string","format":"uri"}}}}]});
+    let (_keep,signal)=watch::channel(false);
+    let mut seen=false;
+    for _ in 0..2 {
+        let res=tokio::time::timeout(Duration::from_secs(80),reg.respond(owner.clone(),config.clone(),&body,StopSignal(signal.clone()),false,None)).await.unwrap();
+        let doc=match res{Ok(v)=>v,Err(e)=>{reg.shutdown().await;panic!("{} {}",e.status,e.code)}};
+        reg.delivery_guard(&owner.caller_id,doc["id"].as_str().unwrap()).unwrap().commit().await.unwrap();
+        let output=doc["output"].as_array().unwrap();
+        eprintln!("card input {} total {}",doc["usage"]["input_tokens"],doc["usage"]["total_tokens"]);
+        if let Some(call)=output.iter().find(|i|i["type"]=="function_call") {
+            assert!(!seen && call["name"]=="sample_card");
+            seen=true;
+            body["previous_response_id"]=doc["id"].clone();
+            let mut blocks=vec![json!({"type":"input_image","image_url":url})];
+            if let Some(second)=second.as_ref() {
+                let bytes=std::fs::read(second).unwrap();
+                let other=format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(bytes));
+                blocks.push(json!({"type":"input_text","text":"Second card follows"}));
+                blocks.push(json!({"type":"input_image","image_url":other}));
+            }
+            body["input"]=json!([{"type":"function_call_output","call_id":call["call_id"],"output":blocks}]);
+        } else {
+            let text=output.iter().filter_map(|i|i["content"][0]["text"].as_str()).collect::<String>().to_lowercase();
+            reg.shutdown().await;
+            if second.is_some() {
+                let expected = std::env::var("COCKPIT_TEST_MARKERS").unwrap();
+                assert!(seen && text.chars().filter(char::is_ascii_digit).collect::<String>() == expected,"wrong codes: {}",text.chars().take(80).collect::<String>());
+                return;
+            }
+            assert!(seen && text.contains("red") && text.contains("circle"), "card result did not match: {}",text.chars().take(160).collect::<String>());
+            return;
+        }
+    }
+    panic!("missing answer");
 }

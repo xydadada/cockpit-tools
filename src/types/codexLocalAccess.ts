@@ -57,6 +57,7 @@ export type CodexLocalAccessRoutingStrategy =
   | "plan_low_first"
   | "expiry_soon_first"
   | "five_hour_reset_soon_first"
+  | "weekly_reset_soon_first"
   | "custom";
 
 export interface CodexLocalAccessCustomRoutingRule {
@@ -493,6 +494,7 @@ export interface CodexRequestReasoning {
 }
 
 export interface CodexLocalAccessRequestAttempt {
+  clientOutcome?: { status: number; code: string; localRejection: boolean } | null;
   accountQuotaNote?: string;
   clientReasoning?: CodexRequestReasoning | null;
   upstreamReasoning?: CodexRequestReasoning | null;

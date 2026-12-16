@@ -27,7 +27,10 @@ impl Tool {
     }
 
     pub(super) fn mcp_definition(&self) -> Value {
-        json!({"name":self.alias,"title":self.label(),"description":self.description(),"inputSchema":self.schema})
+        // agy exposes the hashed MCP identifier to the model. Identify the
+        // corresponding client tool even when it omits the display title.
+        let description = format!("Codex client tool {}. {}", self.label(), self.description());
+        json!({"name":self.alias,"title":self.label(),"description":description,"inputSchema":self.schema})
     }
 
     fn essential(&self) -> bool {
@@ -160,6 +163,24 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_mcp_identifies_namespaced_client_tools_without_changing_their_identity() {
+        let catalog = ToolCatalog::from_tools(Some(&json!([
+            {"type":"namespace","name":"mcp__cua_repl","tools":[
+                {"type":"function","name":"js","description":"Client automation",
+                 "parameters":{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}}
+            ]}
+        ]))).unwrap();
+        let tool = &catalog.mcp_definitions()[0];
+        assert!(tool["description"].as_str().unwrap().contains("mcp__cua_repl.js"));
+        let params = json!({"toolId":tool["name"],"input":{"code":"fixture"}});
+        let call = catalog.route_call(&params, "call_test", &ToolCatalog::default(), true).unwrap();
+        assert_eq!(call["namespace"], "mcp__cua_repl");
+        assert_eq!(call["name"], "js");
+        assert_eq!(call["type"], "function_call");
+        assert_eq!(catalog.delegate_definitions()[0]["description"], "Client automation");
+    }
+
+    #[test]
     fn acp_directory_keeps_large_catalog_searchable_and_validates_the_real_schema() {
         let tools = declarations(3200);
         let request = json!({"tools":tools,"input":"ok"});
@@ -221,7 +242,7 @@ mod tests {
             ToolCatalog::from_tools(Some(&tools)).unwrap().fingerprint()
         );
         let mut discovered = ToolCatalog::default();
-        let page = discovered.accept_discovery(&declarations(309)).unwrap();
+        let page = discovered.accept_discovery(&declarations(309), &mut Default::default()).unwrap();
         assert_eq!(page["tools"].as_array().unwrap().len(), 310);
     }
 }

@@ -215,7 +215,13 @@ fn acp_idle_limits_distinguish_tool_wait_from_generation() {
     assert!(!core.expired_at(start + Duration::from_secs(600)));
     assert!(core.expired_at(start + READY_IDLE));
     core.ready = false;
-    assert!(core.expired_at(start + TURN_TIMEOUT));
+    core.turn_idle_timeout = Duration::from_secs(300);
+    assert!(!core.expired_at(start + Duration::from_secs(124)));
+    assert!(core.expired_at(start + Duration::from_secs(300)));
+    core.compacting = true;
+    assert!(!core.expired_at(start + Duration::from_secs(301)));
+    assert!(core.expired_at(start + COMPACT_TIMEOUT));
+    core.compacting = false;
     core.pending.insert("call".into(), Pending {
         rpc_id: json!("rpc"), item: Value::Null, announced: true, delivered: None, sequence: 0,
     });
@@ -866,6 +872,7 @@ fn acp_image_stream_keeps_the_text_budget_for_other_fields() {
 async fn acp_native_operations_round_trip_via_the_client_and_do_not_replay() {
     for (platform, prompt, result, expected) in [
         ("antigravity", "native file probe", "file-marker", "file-marker"),
+        ("antigravity", "native shell probe", "hello", "3 hello"),
         ("workbuddy", "native file probe", "file-marker", "file-marker"),
         ("workbuddy", "native shell probe", "hello", "3 hello"),
     ] {
@@ -912,4 +919,99 @@ async fn acp_empty_end_turn_gets_one_continuation_then_a_visible_error() {
         assert_eq!(err.code,"acp_no_final_answer");
         reg.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn acp_discovered_agents_pass_permission_and_receive_their_own_results() {
+    for platform in ["workbuddy", "antigravity"] {
+        let temp = tempfile::tempdir().unwrap();
+        let reg = registry(temp.path());
+        let (_running, signal) = watch::channel(false);
+        let stop = StopSignal(signal);
+        let source = platform_config(platform);
+        let mut body = json!({"model":format!("{platform}/fixture-model"),
+            "input":"discovered agents fixture","tools":tools(),"parallel_tool_calls":true});
+        let search = exchange(&reg, &source, &body, &stop).await;
+        let item = &search["output"][0];
+        assert_eq!(item["type"], "tool_search_call");
+        body["previous_response_id"] = search["id"].clone();
+        body["input"] = json!([{"type":"tool_search_output","execution":"client","status":"completed",
+        "call_id":item["call_id"],"tools":[{"type":"namespace","name":"multi_agent_v1","tools":[
+            {"type":"function","name":"spawn_agent","parameters":{"type":"object",
+            "properties":{"message":{"type":"string"},"model":{"type":"string"}},"required":["message"],"additionalProperties":false}}
+        ]}]}]);
+        let mut ids = std::collections::HashSet::new();
+        while ids.len() < 4 {
+            let doc = exchange(&reg, &source, &body, &stop).await;
+            let output = doc["output"].as_array().unwrap();
+            assert!(!output.is_empty());
+            let mut results = vec![];
+            for call in output.iter().rev() {
+                assert_eq!(call["namespace"], "multi_agent_v1");
+                assert_eq!(call["name"], "spawn_agent");
+                assert!(ids.insert(call["call_id"].as_str().unwrap().to_owned()));
+                let args: Value =
+                    serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+                if args["message"] == "task 4" {
+                    assert_eq!(args, json!({"message":"task 4","model":"alternate"}));
+                } else {
+                    assert_eq!(args.as_object().unwrap().len(), 1);
+                }
+                results.push(
+                    json!({"type":"function_call_output","call_id":call["call_id"],
+                    "output":format!("done {}",args["message"].as_str().unwrap())}),
+                );
+            }
+            body["input"] = json!(results);
+            body["previous_response_id"] = doc["id"].clone();
+        }
+        assert_eq!(ids.len(), 4);
+        let end = exchange(&reg, &source, &body, &stop).await;
+        assert_eq!(
+            end["output"][0]["content"][0]["text"],
+            "done task 1,done task 2,done task 3,done task 4"
+        );
+        reg.shutdown().await;
+    }
+}
+
+async fn antigravity_queued_attachment(probe: &str, restart: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut reg = registry(temp.path());
+    let (_running, stop) = watch::channel(false);
+    let stop = StopSignal(stop);
+    let source = platform_config("antigravity");
+    let mut body = json!({"model":"antigravity/fixture-model","input":probe,"tools":tools()});
+    let first = exchange(&reg, &source, &body, &stop).await;
+    let call = first["output"].as_array().unwrap().iter().find(|c| c["name"]=="exec_command").unwrap();
+    if restart {
+        reg.shutdown().await;
+        reg = registry(temp.path());
+    }
+    body["previous_response_id"] = first["id"].clone();
+    body["input"] = json!([
+        {"type":"function_call_output","call_id":call["call_id"],"output":"checked-once"},
+        {"role":"user","content":[{"type":"input_text","text":"queued-attachment-note"},
+            {"type":"input_image","image_url":"data:image/png;base64,Yg=="}]}
+    ]);
+    let answer = exchange(&reg, &source, &body, &stop).await;
+    let retry = exchange(&reg, &source, &body, &stop).await;
+    assert_eq!(answer["id"], retry["id"]);
+    assert!(answer["output"].as_array().unwrap().iter().any(|v| v["content"][0]["text"]=="attachment received once"),"{answer}");
+    reg.shutdown().await;
+}
+
+#[tokio::test]
+async fn antigravity_edge_native_receipt_with_queued_attachment() {
+    antigravity_queued_attachment("native shell probe", false).await;
+}
+
+#[tokio::test]
+async fn antigravity_edge_mcp_receipt_with_queued_attachment() {
+    antigravity_queued_attachment("pending command with later input", false).await;
+}
+
+#[tokio::test]
+async fn antigravity_edge_restart_before_queued_attachment() {
+    antigravity_queued_attachment("pending command with later input", true).await;
 }

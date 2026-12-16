@@ -1,3 +1,4 @@
+import { guideAdded, guideUsed } from '../components/account-guide/model';
 import { AccountCard, useModernAccounts } from '../components/platform/AccountAppearance';
 import { browserErrorKey } from '../services/authorizationBrowserService';
 import { openProxyManagement } from '../utils/proxyManagementNavigation'
@@ -113,6 +114,7 @@ import {
 import {
   accountMatchesTagFilters,
   accountMatchesTypeFilters,
+  accountVerificationReason,
   buildAccountTierCounts,
   buildAccountTierFilterOptions,
   collectAvailableAccountTags,
@@ -232,7 +234,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
 
   const getVerificationBadge = useCallback((account: Account) => {
     // 优先从 disabled_reason 读（新版），回退到验证历史（旧数据兼容）
-    const reason = account.disabled_reason || verificationStatusMap[account.id]
+    const reason = accountVerificationReason(account, verificationStatusMap)
     if (reason === 'tos_violation') {
       return { label: t('wakeup.errorUi.tosViolationTitle', 'TOS'), className: 'is-tos-violation' }
     }
@@ -1005,18 +1007,6 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
     return map
   }, [customSortOrder])
 
-  const accountSortComparator = useMemo(
-    () =>
-      createAntigravityAccountComparator({
-        sortBy,
-        sortDirection,
-        displayGroups,
-        currentAccountId: currentAccount?.id,
-        customSortOrderIndex,
-      }),
-    [currentAccount?.id, displayGroups, sortBy, sortDirection, customSortOrderIndex]
-  )
-
   const availableTags = useMemo(() => collectAvailableAccountTags(accounts), [accounts])
 
   const isAbnormalAccount = useCallback(
@@ -1024,7 +1014,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
       const isDisabled = account.disabled
       const isForbidden = Boolean(account.quota?.is_forbidden)
       const hasWarning = Boolean(refreshWarnings[account.email])
-      const verificationReason = account.disabled_reason || verificationStatusMap[account.id]
+      const verificationReason = accountVerificationReason(account, verificationStatusMap)
       const hasVerificationIssue =
         verificationReason === 'verification_required' || verificationReason === 'tos_violation'
       const needsReauth = isAccountNeedsReauth(account, verificationStatusMap)
@@ -1075,14 +1065,24 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
       const selectedTags = new Set(tagFilter.map(normalizeAccountTag))
       result = result.filter((acc) => accountMatchesTagFilters(acc, selectedTags))
     }
-    result.sort(accountSortComparator)
+    result.sort(createAntigravityAccountComparator({
+      sortBy,
+      sortDirection,
+      displayGroups,
+      currentAccountId: currentAccount?.id,
+      customSortOrderIndex,
+    }))
     return result
   }, [
     accounts,
     searchQuery,
     filterTypes,
     tagFilter,
-    accountSortComparator,
+    sortBy,
+    sortDirection,
+    displayGroups,
+    currentAccount?.id,
+    customSortOrderIndex,
     verificationStatusMap,
     isAbnormalAccount,
     grouping.activeGroupId,
@@ -1281,8 +1281,9 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
     setDraggedGroupId(null)
   }
 
+  const [guideLoaded, setGuideLoaded] = useState(false)
   useEffect(() => {
-    fetchAccounts()
+    void fetchAccounts().then(() => setGuideLoaded(true))
     fetchCurrentAccount(antigravityRuntimeTarget)
     loadDisplayGroups()
 
@@ -1347,6 +1348,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
     try {
       const account = await authorize()
       if (oauthAttemptRef.current === attempt) {
+        guideAdded('antigravity', account)
         setAddStatus('success')
         setAddMessage(t('messages.actionSuccess', { action: t('modals.addAccount.title') }))
         setTimeout(() => {
@@ -1716,6 +1718,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
     try {
       if (client === 'cli') {
         const account = await accountService.switchAntigravityCli(launchAccountId, launch, options)
+        guideUsed('antigravity', launchAccountId)
         setMessage({ text: t('messages.switched', { email: maskAccountText(account.email) }) })
         return
       }
@@ -1730,6 +1733,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
       if (sshError) messages.push(t('antigravity.ssh.failed'))
       setMessage({ text: messages.join(' · '), tone: incomplete.length || sshError ? 'error' : undefined })
       if (launchError) throw new AntigravityPostSwitchLaunchError(launchError)
+      guideUsed('antigravity', launchAccountId)
     } finally {
       void Promise.allSettled([
         fetchAccounts(), fetchCurrentAccount('antigravity'), fetchCurrentAccount('antigravity_ide'),
@@ -1879,6 +1883,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
         setAddStatus('error')
         setAddMessage(t('modals.import.noAccountsFound'))
       } else {
+        guideAdded('antigravity', imported)
         setAddStatus('success')
         setAddMessage(t('messages.importSuccess', { count: imported.length }))
         setTimeout(() => {
@@ -1910,6 +1915,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
         setAddMessage([success, t('accounts.groups.error.addFailed', { error: String(error) })].join('\n'))
         return
       }
+      guideAdded('antigravity', imported)
       setAddStatus('success')
       setAddMessage(success)
       setTimeout(() => {
@@ -1953,6 +1959,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
       messages.push(t('messages.importPartialFailed', { failCount: failed.length, failList }))
     }
     const incomplete = groupError || failed.length > 0
+    if (!incomplete) guideAdded('antigravity', imported, !closeOnSuccess)
     setAddStatus(incomplete ? 'error' : 'success')
     setAddMessage(messages.join('\n'))
     if (!incomplete && closeOnSuccess) {
@@ -2030,6 +2037,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
           (account) => !knownAccountIds.has(account.id),
         )
         await assignAccountsToAddTargetGroup(imported)
+        guideAdded('antigravity', imported)
       }
       if (count === 0) {
         setAddStatus('error')
@@ -2582,7 +2590,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
       const disabledTitle = isDisabled
         ? `${t('accounts.status.disabled')}${account.disabled_reason ? `: ${account.disabled_reason}` : ''}`
         : ''
-      const rawVerificationReason = account.disabled_reason || verificationStatusMap[account.id]
+      const rawVerificationReason = accountVerificationReason(account, verificationStatusMap)
       const verificationReason =
         rawVerificationReason === 'subscription_required' && hasValidModels
           ? undefined
@@ -2807,7 +2815,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
               </button>
               <button
                 className={`card-action-btn ${!isCurrent ? 'success' : ''}`}
-                onClick={() => handleSwitch(account.id)}
+                data-guide-use={account.id} onClick={() => handleSwitch(account.id)}
                 disabled={!!switching}
                 title={
                   isCurrent
@@ -2995,6 +3003,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
             <button
               type="button"
               className={styles.switchBtn}
+              data-guide-use={account.id}
               onClick={(e) => {
                 e.stopPropagation()
                 handleSwitch(account.id)
@@ -3174,7 +3183,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
       const disabledTitle = account.disabled
         ? `${t('accounts.status.disabled')}${account.disabled_reason ? `: ${account.disabled_reason}` : ''}`
         : ''
-      const rawVerificationReason = account.disabled_reason || verificationStatusMap[account.id]
+      const rawVerificationReason = accountVerificationReason(account, verificationStatusMap)
       const verificationReason =
         rawVerificationReason === 'subscription_required' && hasValidModels
           ? undefined
@@ -3358,7 +3367,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
               )}
               <button
                 className={`action-btn ${!isCurrent ? 'success' : ''}`}
-                onClick={() => handleSwitch(account.id)}
+                data-guide-use={account.id} onClick={() => handleSwitch(account.id)}
                 disabled={!!switching}
                 title={
                   isCurrent
@@ -3583,6 +3592,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
     includeExportSensitiveNotesRef,
     isCustomSortActive,
     loading,
+    guideReady: guideLoaded && !loading && !storeError,
     locale,
     maskAccountText,
     message,

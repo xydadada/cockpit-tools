@@ -338,7 +338,7 @@ export function CodexAddAccountDialog(props: CodexAccountsViewProps) {
                       <X />
                     </button>
                   </div>
-                  <div className="modal-tabs">
+                  <div data-guide-methods className="modal-tabs">
                     <button
                       className={`modal-tab ${addTab === "tempLogin" ? "active" : ""}`}
                       onClick={() => openCodexAddModal("tempLogin")}

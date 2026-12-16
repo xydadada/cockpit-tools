@@ -23,6 +23,8 @@ use account_auto_switch_groups::AutoSwitchGroups;
 #[path = "antigravity_auto_switch_notify.rs"]
 mod antigravity_auto_switch_notify;
 
+#[path = "antigravity_isolated_cli.rs"]
+pub(crate) mod isolated_cli;
 #[path = "antigravity_account_recycle_bin.rs"]
 pub(crate) mod recycle_bin;
 
@@ -2335,9 +2337,15 @@ where
         return Ok(None);
     }
 
-    let reason_snapshot = build_auto_switch_reason(&trigger_context, candidates.len());
+    let mut reason_snapshot = build_auto_switch_reason(&trigger_context, candidates.len());
 
     candidates.sort_by(|a, b| compare_auto_switch_candidates(a, b, &monitored_groups));
+    if cfg.auto_switch_weekly_reset_first {
+        let now = chrono::Utc::now().timestamp();
+        // Stable sort preserves quota, credits and last-used ordering for ties.
+        candidates.sort_by_cached_key(|account| monitored_groups.weekly_reset(account, now).unwrap_or(i64::MAX));
+        reason_snapshot.selected_policy = "weekly_reset_soon_first".into();
+    }
 
     let target = &candidates[0];
     modules::logger::log_info(&format!(
