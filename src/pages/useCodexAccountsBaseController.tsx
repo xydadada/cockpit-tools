@@ -367,7 +367,13 @@ export function useCodexAccountsBaseController() {
     const [editingAccountNoteId, setEditingAccountNoteId] = useState<
       string | null
     >(null);
-    const editingSecretChanged = useRef(false);
+    // The editor and its baseline initially share the same immutable form.
+    // Use a fresh object for every read, even when reopening the same account.
+    const noteEditRef = useRef<{
+      id: string;
+      original: CodexAccountNoteFormState;
+      saving: boolean;
+    } | null>(null);
     const [editingAccountNoteForm, setEditingAccountNoteForm] =
       useState<CodexAccountNoteFormState>(EMPTY_CODEX_ACCOUNT_NOTE_FORM);
     const [accountNoteFieldErrors, setAccountNoteFieldErrors] =
@@ -2273,7 +2279,6 @@ export function useCodexAccountsBaseController() {
             twoFactorSecret: undefined,
           }));
         } else {
-          if ("twoFactorSecret" in update) editingSecretChanged.current = true;
           setEditingAccountNoteForm((prev) => ({ ...prev, ...update }));
         }
         setAccountNoteFieldErrors((prev) => ({
@@ -2295,6 +2300,8 @@ export function useCodexAccountsBaseController() {
         if (accountNotePausedForReauth && editingAccountNoteId === snapshot.id) {
           return;
         }
+        noteEditRef.current = null;
+        setSavingAccountNote(false);
         setEditingAccountNoteId(snapshot.id);
         setEditingAccountNoteForm(EMPTY_CODEX_ACCOUNT_NOTE_FORM);
         setPendingOAuthNoteModalOpen(false);
@@ -2307,8 +2314,9 @@ export function useCodexAccountsBaseController() {
         refreshSavedMfaRecords();
         setAccountNoteError(null);
         loadAccountNote(() => readCodexAccountForEditing(snapshot), account => {
-          editingSecretChanged.current = false;
-          setEditingAccountNoteForm(buildCodexAccountNoteForm(account));
+          const original = buildCodexAccountNoteForm(account);
+          noteEditRef.current = { id: account.id, original, saving: false };
+          setEditingAccountNoteForm(original);
           void fetchAccountNoteMailPreviewForUrl(account.mail_url ?? "");
         }, error => setAccountNoteError(error ? t('messages.actionFailed', {
           action: t('codex.accountNote.short'), error: String(error),
@@ -2328,6 +2336,9 @@ export function useCodexAccountsBaseController() {
 
     const openPendingOAuthNoteModal = useCallback(() => {
       resetAccountNoteRead();
+      noteEditRef.current = null;
+      setSavingAccountNote(false);
+      setEditingAccountNoteForm(EMPTY_CODEX_ACCOUNT_NOTE_FORM);
       setPendingOAuthNoteModalOpen(true);
       setEditingAccountNoteId(null);
       setAccountNoteFieldErrors({});
@@ -2352,6 +2363,7 @@ export function useCodexAccountsBaseController() {
       if (savingAccountNote || savingPendingOAuthAccount) return;
       setAccountNotePausedForReauth(false);
       resetAccountNoteRead();
+      noteEditRef.current = null;
       setEditingAccountNoteId(null);
       setEditingAccountNoteForm(EMPTY_CODEX_ACCOUNT_NOTE_FORM);
       setPendingOAuthNoteModalOpen(false);
@@ -2373,13 +2385,29 @@ export function useCodexAccountsBaseController() {
     const handleSubmitAccountNote = useCallback(async () => {
       if (!activeAccountNoteMode || activeAccountNoteSaving || accountNoteReadStatus !== 'ready') return;
       if (activeAccountNoteMode === "pendingOAuth" && pendingOAuthFieldErrors.email) return;
+      const edit = noteEditRef.current;
+      if (activeAccountNoteMode === "account") {
+        if (!edit || edit.id !== editingAccountNoteId || edit.saving) return;
+        edit.saving = true;
+      } else if (edit) {
+        return;
+      }
       setSavingAccountNote(true);
       setAccountNoteError(null);
       setAccountNoteFieldErrors({});
       try {
-        // A note-only edit must not rewrite a legacy key or undo a concurrent key change.
-        const updateSecret = activeAccountNoteMode === "pendingOAuth" || editingSecretChanged.current;
-        const rawTwoFactorSecret = updateSecret ? activeAccountNoteForm.twoFactorSecret.trim() : "";
+        // The native writer merges partial edits under a lock. Sending the
+        // entire stale snapshot here would undo changes from another window.
+        const noteUpdate: Partial<CodexAccountNoteFormState> = {};
+        const fields = [
+          "note", "accountPassword", "phoneNumber", "mailUrl", "twoFactorSecret", "chatgptAccountId",
+        ] as const;
+        for (const field of fields) {
+          if (field === "chatgptAccountId" && !activeAccountUsesPersonalAccessToken) continue;
+          const value = activeAccountNoteForm[field];
+          if (!edit || value !== edit.original[field]) noteUpdate[field] = value;
+        }
+        const rawTwoFactorSecret = noteUpdate.twoFactorSecret?.trim() ?? "";
         const parsedTwoFactorSecret = rawTwoFactorSecret
           ? parseCodexLoginSecret(rawTwoFactorSecret)
           : null;
@@ -2389,16 +2417,9 @@ export function useCodexAccountsBaseController() {
           });
           return;
         }
-        const noteUpdate = {
-          note: activeAccountNoteForm.note,
-          ...(updateSecret ? { twoFactorSecret: parsedTwoFactorSecret ?? "" } : {}),
-          accountPassword: activeAccountNoteForm.accountPassword,
-          phoneNumber: activeAccountNoteForm.phoneNumber,
-          mailUrl: activeAccountNoteForm.mailUrl,
-          ...(activeAccountUsesPersonalAccessToken
-            ? { chatgptAccountId: activeAccountNoteForm.chatgptAccountId }
-            : {}),
-        };
+        if (noteUpdate.twoFactorSecret !== undefined) {
+          noteUpdate.twoFactorSecret = parsedTwoFactorSecret ?? "";
+        }
 
         // A Codex note belongs to this account only. Do not create an
         // independent recovery or search-history copy when a form is edited.
@@ -2411,8 +2432,11 @@ export function useCodexAccountsBaseController() {
             ...prev,
             twoFactorSecret: undefined,
           }));
-        } else if (editingAccountNoteId) {
-          await store.updateAccountNote(editingAccountNoteId, noteUpdate);
+        } else if (edit) {
+          if (Object.keys(noteUpdate).length) {
+            await store.updateAccountNote(edit.id, noteUpdate);
+          }
+          if (noteEditRef.current !== edit) return;
           setEditingAccountNoteForm(EMPTY_CODEX_ACCOUNT_NOTE_FORM);
         } else {
           return;
@@ -2427,15 +2451,19 @@ export function useCodexAccountsBaseController() {
         setAccountNoteMfaPickerOpen(false);
         resetAccountNoteMailPreview();
       } catch (error) {
+        if (noteEditRef.current !== edit) return;
         setAccountNoteError(
           t("codex.accountNote.saveFailed", {
             error: String(error).replace(/^Error:\s*/, ""),
             defaultValue: "保存账号备注失败：{{error}}",
           }),
         );
+        return;
       } finally {
-        setSavingAccountNote(false);
+        if (edit) edit.saving = false;
+        if (noteEditRef.current === edit) setSavingAccountNote(false);
       }
+      noteEditRef.current = null;
     }, [
       accountNoteReadStatus,
       activeAccountNoteForm,

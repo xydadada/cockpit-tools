@@ -95,41 +95,147 @@ test('saving a typed address only sends fields entered for this draft, preservin
   ]);
 });
 
-test('editing validates a replacement key before writing and leaves untouched legacy keys alone', async () => {
-  const noop = () => {};
-  const writes: Array<{ twoFactorSecret?: string; note: string }> = [];
+const noteFixture = {
+  note: 'old', accountPassword: 'original-fixture', twoFactorSecret: 'JBSWY3DPEHPK3PXP',
+  phoneNumber: 'fixture', mailUrl: 'https://mail.example.invalid/', chatgptAccountId: 'workspace',
+};
+
+function noteEditor(original = noteFixture, personal = false) {
+  const form = { ...original };
+  const noteEditRef: { current: { id: string; original: typeof form; saving: boolean } | null } = {
+    current: { id: 'test', original, saving: false },
+  };
+  const writes: Array<Partial<typeof form>> = [];
   const errors: string[] = [];
-  const form = { note: 'fixture', twoFactorSecret: '', accountPassword: '', phoneNumber: '', mailUrl: '' };
-  const editingSecretChanged = { current: true };
+  const ui: unknown[] = [];
+  const change = (value: unknown) => ui.push(value);
+  let commit = async () => {};
   const save = base('handleSubmitAccountNote', {
     activeAccountNoteMode: 'account', activeAccountNoteSaving: false, accountNoteReadStatus: 'ready',
-    activeAccountNoteForm: form, activeAccountUsesPersonalAccessToken: false, editingAccountNoteId: 'test',
-    editingSecretChanged, parseCodexLoginSecret, setSavingAccountNote: noop, setAccountNoteError: noop,
+    activeAccountNoteForm: form, activeAccountUsesPersonalAccessToken: personal, editingAccountNoteId: 'test',
+    noteEditRef, parseCodexLoginSecret, setSavingAccountNote: change, setAccountNoteError: change,
     setAccountNoteFieldErrors: (value: { twoFactorSecret?: string }) => {
       if (value.twoFactorSecret) errors.push(value.twoFactorSecret);
     },
-    store: { updateAccountNote: (_id: string, update: typeof form) => writes.push(update) },
-    setMessage: noop, setEditingAccountNoteForm: noop, EMPTY_CODEX_ACCOUNT_NOTE_FORM: {},
-    setEditingAccountNoteId: noop, setPendingOAuthNoteModalOpen: noop, setAccountNoteCopiedKey: noop,
-    setAccountNoteMfaPickerOpen: noop, resetAccountNoteMailPreview: noop, t: (key: string) => key,
+    store: { updateAccountNote: (id: string, update: Partial<typeof form>) => {
+      assert.equal(id, 'test');
+      writes.push({ ...update });
+      return commit();
+    } },
+    setMessage: change, setEditingAccountNoteForm: change, EMPTY_CODEX_ACCOUNT_NOTE_FORM: {},
+    setEditingAccountNoteId: change, setPendingOAuthNoteModalOpen: change, setAccountNoteCopiedKey: change,
+    setAccountNoteMfaPickerOpen: change, resetAccountNoteMailPreview: change, t: (key: string) => key,
   });
+  return { save, form, writes, errors, ui, noteEditRef, onWrite: (fn: typeof commit) => { commit = fn; } };
+}
+
+test('editing validates a replacement key before writing and leaves untouched legacy keys alone', async () => {
+  const edit = noteEditor({ ...noteFixture, twoFactorSecret: 'legacy!' });
   for (const bad of ['234567', 'ABCDEFGH', 'JBSWY3DPEHPK3PXPAB']) {
-    form.twoFactorSecret = bad;
-    await save();
+    edit.form.twoFactorSecret = bad;
+    await edit.save();
   }
-  assert.equal(writes.length, 0);
-  assert.deepEqual(errors, Array(3).fill('codex.accountNote.twoFactorSecretInvalid'));
-  editingSecretChanged.current = false;
+  assert.equal(edit.writes.length, 0);
+  assert.deepEqual(edit.errors, Array(3).fill('codex.accountNote.twoFactorSecretInvalid'));
+  edit.form.twoFactorSecret = 'legacy!';
+  edit.form.note = 'fixture';
+  await edit.save();
+  assert.deepEqual(edit.writes, [{ note: 'fixture' }]);
+  const change = noteEditor({ ...noteFixture, twoFactorSecret: '' });
+  change.form.twoFactorSecret = 'jbsw-y3dp ehpk 3pxp';
+  await change.save();
+  assert.deepEqual(change.writes, [{ twoFactorSecret: 'JBSWY3DPEHPK3PXP' }]);
+});
+
+test('a stale note edit cannot undo a password change or restore a removed recovery address', async () => {
+  const edit = noteEditor(noteFixture, true);
+  const latest = { ...noteFixture, accountPassword: 'new-fixture', mailUrl: '', phoneNumber: '' };
+  edit.form.note = 'edited';
+  await edit.save();
+  assert.deepEqual(edit.writes, [{ note: 'edited' }]);
+  Object.assign(latest, ...edit.writes);
+  assert.equal(latest.accountPassword, 'new-fixture');
+  assert.equal(latest.mailUrl, '');
+  assert.equal(latest.phoneNumber, '');
+  assert.equal(edit.noteEditRef.current, null);
+});
+
+test('only explicit clears remove saved fields and unchanged forms never write', async () => {
+  for (const field of Object.keys(noteFixture) as Array<keyof typeof noteFixture>) {
+    const edit = noteEditor(noteFixture, true);
+    edit.form[field] = '';
+    await edit.save();
+    assert.deepEqual(edit.writes, [{ [field]: '' }]);
+  }
+  const noop = noteEditor();
+  noop.form.chatgptAccountId = 'unavailable';
+  await noop.save();
+  assert.deepEqual(noop.writes, []);
+  assert.equal(noop.noteEditRef.current, null);
+});
+
+test('an older note save cannot dismiss, report errors in or unlock a replacement editor', async () => {
+  for (const failed of [false, true]) {
+    const edit = noteEditor();
+    const write = deferred<void>();
+    edit.onWrite(() => write.promise);
+    edit.form.accountPassword = 'new-fixture';
+    const first = edit.save();
+    const duplicate = edit.save();
+    assert.deepEqual(edit.writes, [{ accountPassword: 'new-fixture' }]);
+    edit.ui.length = 0;
+    const next = { id: 'test', original: { ...noteFixture }, saving: true };
+    edit.noteEditRef.current = next;
+    if (failed) write.reject(new Error('old editor'));
+    else write.resolve();
+    await Promise.all([first, duplicate]);
+    assert.deepEqual(edit.ui, []);
+    assert.equal(edit.noteEditRef.current, next);
+    assert.equal(next.saving, true);
+  }
+});
+
+test('a failed note save retains edits for retry and rejects the wrong account', async () => {
+  const edit = noteEditor();
+  edit.form.accountPassword = 'new-fixture';
+  const current = edit.noteEditRef.current!;
+  current.id = 'unrelated';
+  await edit.save();
+  assert.equal(edit.writes.length, 0);
+  current.id = 'test';
+  edit.onWrite(async () => { throw new Error('storage unavailable'); });
+  await edit.save();
+  assert.equal(current.saving, false);
+  assert.ok(edit.ui.includes('codex.accountNote.saveFailed'));
+  assert.equal(edit.noteEditRef.current, current);
+  edit.onWrite(async () => {});
+  await edit.save();
+  assert.deepEqual(edit.writes, Array(2).fill({ accountPassword: 'new-fixture' }));
+  assert.equal(edit.noteEditRef.current, null);
+});
+
+test('the draft editor normalizes one key without writing to an existing account', async () => {
+  const noop = () => {};
+  const drafts: Array<typeof noteFixture> = [];
+  const noteEditRef: { current: null | { id: string; original: typeof noteFixture; saving: boolean } } = { current: null };
+  const draft = { ...noteFixture, twoFactorSecret: 'jbsw-y3dp ehpk 3pxp' };
+  const save = base('handleSubmitAccountNote', {
+    activeAccountNoteMode: 'pendingOAuth', activeAccountNoteSaving: false, accountNoteReadStatus: 'ready',
+    activeAccountNoteForm: draft, activeAccountUsesPersonalAccessToken: false, editingAccountNoteId: null,
+    pendingOAuthFieldErrors: {}, setPendingOAuthFieldErrors: noop, noteEditRef, parseCodexLoginSecret,
+    setPendingOAuthNoteForm: (value: typeof draft) => drafts.push({ ...value }),
+    setSavingAccountNote: noop, setAccountNoteFieldErrors: noop, setAccountNoteError: noop,
+    setMessage: noop, setEditingAccountNoteId: noop, setPendingOAuthNoteModalOpen: noop,
+    setAccountNoteCopiedKey: noop, setAccountNoteMfaPickerOpen: noop, resetAccountNoteMailPreview: noop,
+    t: (key: string) => key,
+  });
   await save();
-  assert.equal(writes[0].note, 'fixture');
-  assert.equal('twoFactorSecret' in writes[0], false);
-  editingSecretChanged.current = true;
-  form.twoFactorSecret = 'jbsw-y3dp ehpk 3pxp';
+  assert.deepEqual(drafts, [noteFixture]);
+  const replacement = { id: 'new', original: noteFixture, saving: false };
+  noteEditRef.current = replacement;
   await save();
-  assert.equal(writes[1].twoFactorSecret, 'JBSWY3DPEHPK3PXP');
-  form.twoFactorSecret = '';
-  await save();
-  assert.equal(writes[2].twoFactorSecret, '');
+  assert.equal(drafts.length, 1);
+  assert.equal(noteEditRef.current, replacement);
 });
 
 test('a pending save can finish storage, but cannot change or close a replacement dialog', async () => {
