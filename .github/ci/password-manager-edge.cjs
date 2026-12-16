@@ -7,6 +7,7 @@ const {spawn} = require('node:child_process');
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
     process.env.GITHUB_REPOSITORY !== 'xydadada/cockpit-tools') throw Error('Run this check on the fork hosted runner only.');
 const extension = path.resolve('extensions/edge');
+const host = process.env.BUILD_FLAVOR === 'preview' ? 'tools.cockpit.preview' : 'tools.cockpit.edge';
 const out = path.join(process.env.RUNNER_TEMP,'edge-receipts');
 fs.mkdirSync(out);
 const manifest = JSON.parse(fs.readFileSync(path.join(extension,'manifest.json'),'utf8'));
@@ -74,7 +75,7 @@ async function verify(){
   if(!/^\d+\.\d+\.\d+$/.test(expectedVersion))throw Error('No expected release version');
   const native=await send('Runtime.evaluate',{returnByValue:true,awaitPromise:true,expression:
     'location.href==='+JSON.stringify(expected)+' ? chrome.runtime.sendNativeMessage('+
-      JSON.stringify('tools.cockpit.edge')+', {action:"status"}) : null'});
+      JSON.stringify(host)+', {action:"status"}) : null'});
   const reply=native.result?.value;
   if(reply?.ok!==true||reply.protocol!==2||reply.version!==expectedVersion)throw Error('Installed host version mismatch');
   receipt.nativeVersion=reply.version;
