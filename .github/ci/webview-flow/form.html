@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>Offline WebView2 form</title>
+<style>body{margin:40px}input{width:300px;height:40px}</style>
+<form><h2>Local form check</h2>__FIELD__<button id="next" type="button">Continue</button></form>
+<script>
+const input = document.querySelector("input");
+const next = document.querySelector("#next");
+let inputs = 0, changes = 0, verified = false;
+function fail() { location.replace("/unexpected"); }
+document.querySelector("form").onsubmit = event => { event.preventDefault(); fail(); };
+input.addEventListener("input", () => inputs++);
+input.addEventListener("change", () => changes++);
+input.focus();
+window.addEventListener("error", fail);
+window.addEventListener("unhandledrejection", fail);
+next.onclick = () => verified ? location.assign(__NEXT__) : fail();
+async function currentCode() {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("12345678901234567890"),
+    {name: "HMAC", hash: "SHA-1"}, false, ["sign"]);
+  const counter = new DataView(new ArrayBuffer(8));
+  counter.setBigUint64(0, BigInt(Math.floor(Date.now() / 30000)), false);
+  const hash = new DataView(await crypto.subtle.sign("HMAC", key, counter));
+  return String((hash.getUint32(hash.getUint8(19) & 15, false) & 0x7fffffff) % 1000000).padStart(6, "0");
+}
+const timer = setInterval(async () => {
+  if (!input.value) return;
+  clearInterval(timer);
+  const expected = input.name === "email" ? "local+flow@example.invalid"
+    : input.type === "password" ? "offline-only-中文!" : await currentCode();
+  if (input.value !== expected || !document.hasFocus() || document.hidden ||
+      (input.name === "totp" && Date.now() % 30000 >= 27500)) return fail();
+  setTimeout(() => {
+    if (inputs !== 1 || changes !== 1 || input.value !== expected) return fail();
+    verified = true;
+    next.click(); // Only this local fixture advances the form.
+  }, 400);
+}, 80);
+</script>
