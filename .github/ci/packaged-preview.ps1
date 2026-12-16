@@ -55,9 +55,23 @@ function Invoke-PreviewElement([object]$item){
   Start-Sleep -Milliseconds 450
 }
 function Set-PreviewInput([object]$item,[string]$text) {
+  $item.SetFocus()
   $pattern=$item.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
   $pattern.SetValue($text)
   Start-Sleep -Milliseconds 560
+}
+function Get-LoginOptions([int]$expected) {
+  for($n=0;$n -lt 20;$n++){
+    $list=Find-PreviewElement '选择一个账号登录|Choose an account to sign in' 'ControlType.List$' 1
+    if($list) {
+      $options=@($list.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | Where-Object {
+        $_.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem -and $_.Current.Name.Contains($group)
+      })
+      if($options.Count -eq $expected) {return $options}
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  throw 'Unexpected number of account choices'
 }
 function Read-RecordSet {
   $files=@(Get-ChildItem -LiteralPath $details -Filter '*.json' -File)
@@ -85,7 +99,7 @@ foreach($part in 1,2){
     if($script:window.Current.ProcessId -ne $proc.Id){throw 'Unexpected process'}
     $step="open Codex $part"
     $null=Find-PreviewElement '^Codex$' 'Button'
-    # Applying the saved startup preference can replace an early navigation.
+    # Wait for initial navigation and the main toolbar to settle.
     Start-Sleep -Milliseconds 2200
     $step="paste shortcut $part"
     for($attemptNav=0;$attemptNav -lt 4;$attemptNav++) {
@@ -135,10 +149,14 @@ foreach($part in 1,2){
       $search=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
       $step='group search'
       Set-PreviewInput $search $group
-      $null=Find-PreviewElement 'Preview test group' 'ListItem|Button'
+      $groupItems=@(Get-LoginOptions 2)
+      Confirm-Checkpoint 'group search returned both imported records'
       $step='email search'
       Set-PreviewInput $search 'birch-ui'
-      Invoke-PreviewElement (Find-PreviewElement 'Preview test group' 'ListItem|Button')
+      $single=@(Get-LoginOptions 1)
+      Confirm-Checkpoint 'email search narrowed the group to one result'
+      $step='select the single result'
+      Invoke-PreviewElement $single[0]
       $null=Find-PreviewElement 'Change account|更换账号' 'Button'
       Confirm-Checkpoint 'found saved group and selected one account after restart'
       $step='test vector'
@@ -173,7 +191,7 @@ foreach($part in 1,2){
       Confirm-Checkpoint 'switching accounts cleared the displayed code'
     }
   } catch {
-    Write-Host "Failure at $step type $($_.Exception.GetType().Name) line $($_.InvocationInfo.ScriptLineNumber)"
+    Write-Host "Failure at $step type $($_.Exception.GetType().Name) inner $($_.Exception.InnerException?.GetType().Name) line $($_.InvocationInfo.ScriptLineNumber)"
     if($script:window) {
       $controls=@(Get-Controls)
       $reported=@{}
