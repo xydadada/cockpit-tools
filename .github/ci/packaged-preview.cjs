@@ -58,7 +58,7 @@ async function run(phase){
   await new Promise(resolve=>socket.close(resolve));
   const child=spawn(exe,[],{cwd:folder,windowsHide:true,stdio:'ignore',env:{
     ...env,LOCALAPPDATA:root,WEBVIEW2_USER_DATA_FOLDER:profile,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port+' --remote-debugging-address=127.0.0.1 --no-proxy-server --disable-background-networking --host-resolver-rules="MAP * ~NOTFOUND,EXCLUDE tauri.localhost,EXCLUDE localhost,EXCLUDE 127.0.0.1"'
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port
   }});
   let browser,page;
   const stopped = new Promise(resolve=>child.once('exit',resolve));
@@ -83,7 +83,7 @@ async function run(phase){
     }
     console.log('Started own preview',phase,'profile initialized',fs.readdirSync(profile).length>0,'data initialized',fs.existsSync(data),'endpoint ready',ready,diagnostic.slice(0,150));
     if(!ready){
-      const cmd="$p = @(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\"); [PSCustomObject]@{runtime=$p.Count;withTestPort=@($p|Where-Object { $_.CommandLine -match '--remote-debugging-port="+port+"( |$)' }).Count;listening=@(Get-NetTCPConnection -LocalPort "+port+" -State Listen -ErrorAction SilentlyContinue).Count} | ConvertTo-Json -Compress";
+      const cmd="$p = @(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\"); [PSCustomObject]@{runtime=$p.Count;withTestPort=@($p|Where-Object { $_.CommandLine -match '--remote-debugging-port="+port+"( |$)' }).Count;listening=@(Get-NetTCPConnection -LocalPort "+port+" -State Listen -ErrorAction SilentlyContinue).Count;inProfile=@($p|Where-Object { $_.CommandLine -like '*ui-check-*' }).Count;version=($p|Select-Object -First 1|ForEach-Object {(Get-Item $_.ExecutablePath).VersionInfo.FileVersion})} | ConvertTo-Json -Compress";
       console.log('Diagnostics',require('node:child_process').execFileSync('pwsh',['-NoProfile','-Command',cmd],{encoding:'utf8'}).trim());
     }
     assert(ready);
@@ -97,6 +97,7 @@ async function run(phase){
       await wait(200);
     }
     assert(page);
+    await page.context().route(/^https?:\/\/(?!tauri\.localhost\/|ipc\.localhost\/)/,route=>route.abort());
     page.setDefaultTimeout(12000);
     const ui=sel=>page.locator(sel);
     stage='open Codex '+phase;
