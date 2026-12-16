@@ -64,20 +64,31 @@ async function run(phase){
   const stopped = new Promise(resolve=>child.once('exit',resolve));
   try {
     stage='local preview webview '+phase;
-    let ready=false;
+    let ready=false, endpoint, diagnostic='not reached';
     for(let n=0;n<120;n++) {
       if(child.exitCode!==null) throw Error('preview exited');
       try {
         const info=await fetch('http://127.0.0.1:'+port+'/json/version',{redirect:'error',signal:AbortSignal.timeout(1000)});
+        diagnostic='HTTP '+info.status;
         const config=await info.json();
-        if(config.webSocketDebuggerUrl?.startsWith('ws://127.0.0.1:'+port+'/devtools/browser/')) {ready=true;break;}
-      } catch {}
+        diagnostic+=' socket '+typeof config.webSocketDebuggerUrl;
+        const address=new URL(config.webSocketDebuggerUrl);
+        const base=address.pathname.split('/').slice(0,3).join('/');
+        diagnostic+=' '+address.protocol+' loopback '+['127.0.0.1','localhost'].includes(address.hostname)+' port match '+(Number(address.port)===port)+' browser '+(base==='/devtools/browser');
+        if(address.protocol==='ws:' && ['127.0.0.1','localhost'].includes(address.hostname) && Number(address.port)===port && base==='/devtools/browser') {
+          address.hostname='127.0.0.1';endpoint=address.href;ready=true;break;
+        }
+      } catch (err) { diagnostic=err.name+' '+(err.cause?.code||diagnostic); }
       await wait(200);
     }
-    console.log('Started own preview',phase,'profile initialized',fs.readdirSync(profile).length>0,'data initialized',fs.existsSync(data),'endpoint ready',ready);
+    console.log('Started own preview',phase,'profile initialized',fs.readdirSync(profile).length>0,'data initialized',fs.existsSync(data),'endpoint ready',ready,diagnostic.slice(0,150));
+    if(!ready){
+      const cmd="$p = @(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\"); [PSCustomObject]@{runtime=$p.Count;withTestPort=@($p|Where-Object { $_.CommandLine -match '--remote-debugging-port="+port+"( |$)' }).Count;listening=@(Get-NetTCPConnection -LocalPort "+port+" -State Listen -ErrorAction SilentlyContinue).Count} | ConvertTo-Json -Compress";
+      console.log('Diagnostics',require('node:child_process').execFileSync('pwsh',['-NoProfile','-Command',cmd],{encoding:'utf8'}).trim());
+    }
     assert(ready);
     stage='attach to local WebView2 '+phase;
-    browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:15000});
+    browser=await chromium.connectOverCDP(endpoint,{timeout:15000});
     stage='locate bundled app '+phase;
     for(let n=0;n<150;n++){
       const pages=browser.contexts().flatMap(c=>c.pages());
