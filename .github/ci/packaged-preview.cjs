@@ -52,26 +52,33 @@ async function run(phase){
   stage='start '+phase;
   const profile=path.join(root,'webview-'+phase);
   fs.mkdirSync(profile);
+  const socket=require('node:net').createServer();
+  await new Promise((resolve,reject)=>socket.once('error',reject).listen(0,'127.0.0.1',resolve));
+  const port=socket.address().port;
+  await new Promise(resolve=>socket.close(resolve));
   const child=spawn(exe,[],{cwd:folder,windowsHide:true,stdio:'ignore',env:{
     ...env,LOCALAPPDATA:root,WEBVIEW2_USER_DATA_FOLDER:profile,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=0 --remote-debugging-address=127.0.0.1 --no-proxy-server --disable-background-networking --host-resolver-rules="MAP * ~NOTFOUND,EXCLUDE tauri.localhost,EXCLUDE localhost,EXCLUDE 127.0.0.1"'
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port+' --remote-debugging-address=127.0.0.1 --no-proxy-server --disable-background-networking --host-resolver-rules="MAP * ~NOTFOUND,EXCLUDE tauri.localhost,EXCLUDE localhost,EXCLUDE 127.0.0.1"'
   }});
   let browser,page;
   const stopped = new Promise(resolve=>child.once('exit',resolve));
   try {
     stage='local preview webview '+phase;
-    let port;
-    for(let n=0;n<200;n++) {
+    let ready=false;
+    for(let n=0;n<120;n++) {
       if(child.exitCode!==null) throw Error('preview exited');
-      const portFile=path.join(profile,'DevToolsActivePort');
-      if(fs.existsSync(portFile)) {
-        port=Number(fs.readFileSync(portFile,'utf8').split('\n')[0]);
-        if(port>1024 && port<=65535) break;
-      }
+      try {
+        const info=await fetch('http://127.0.0.1:'+port+'/json/version',{redirect:'error',signal:AbortSignal.timeout(1000)});
+        const config=await info.json();
+        if(config.webSocketDebuggerUrl?.startsWith('ws://127.0.0.1:'+port+'/devtools/browser/')) {ready=true;break;}
+      } catch {}
       await wait(200);
     }
-    assert(Number.isInteger(port) && port>1024 && port<=65535);
+    console.log('Started own preview',phase,'profile initialized',fs.readdirSync(profile).length>0,'data initialized',fs.existsSync(data),'endpoint ready',ready);
+    assert(ready);
+    stage='attach to local WebView2 '+phase;
     browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:15000});
+    stage='locate bundled app '+phase;
     for(let n=0;n<150;n++){
       const pages=browser.contexts().flatMap(c=>c.pages());
       page=pages.find(p=>/^https?:\/\/tauri\.localhost\/(?:index\.html)?(?:[?#]|$)/.test(p.url()));
