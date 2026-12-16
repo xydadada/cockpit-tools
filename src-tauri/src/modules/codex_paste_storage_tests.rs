@@ -71,6 +71,86 @@ fn verify_records(root: &Path, password: &str, factor: &str) {
     }
 }
 
+// Only the local claims decoder reads these values. No service, usable
+// credential, or browser profile participates in the storage test.
+fn local_claims(email: &str, user: &str, workspace: &str) -> super::CodexTokens {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let claims = json!({
+        "email": email,
+        "https://api.openai.com/auth": {
+            "chatgpt_user_id": user, "account_id": workspace, "organization_id": "local-org"
+        }
+    });
+    super::CodexTokens {
+        id_token: format!(
+            "fixture.{}.unused",
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        ),
+        access_token: "offline-fixture".into(),
+        refresh_token: None,
+    }
+}
+
+fn check_callback_storage(root: &Path, first_login: bool) {
+    let index = super::read_saved_account_index().unwrap().unwrap();
+    assert_eq!(index.accounts.len(), 2);
+    let selected = index
+        .accounts
+        .iter()
+        .find(|row| row.email == EMAIL)
+        .unwrap();
+    let alias = index
+        .accounts
+        .iter()
+        .find(|row| row.email == ALIAS)
+        .unwrap();
+    let detail = |id: &str| root.join("codex_accounts").join(format!("{id}.json"));
+    let selected_path = detail(&selected.id);
+    let other_path = detail(&alias.id);
+    let other_bytes = fs::read(&other_path).unwrap();
+    let check_rejected = |id: &str, email: &str, user: &str, workspace: &str| {
+        let before = fs::read(&selected_path).unwrap();
+        let result =
+            super::upsert_account_for_saved_login(local_claims(email, user, workspace), id, EMAIL);
+        assert_eq!(
+            result.err().as_deref(),
+            Some("CODEX_OAUTH_RESTART_REQUIRED: CODEX_SAVED_LOGIN_CHANGED")
+        );
+        assert!(fs::read(&selected_path).unwrap() == before);
+        assert!(fs::read(&other_path).unwrap() == other_bytes);
+    };
+    check_rejected(&selected.id, ALIAS, "user-a", "work-a");
+    check_rejected(&alias.id, EMAIL, "user-a", "work-a");
+    if first_login {
+        let saved = super::upsert_account_for_saved_login(
+            local_claims(EMAIL, "user-a", "work-a"),
+            &selected.id,
+            EMAIL,
+        )
+        .unwrap();
+        assert_eq!(saved.id, selected.id);
+    }
+    check_rejected(&selected.id, EMAIL, "user-b", "work-a");
+    check_rejected(&selected.id, EMAIL, "user-a", "work-b");
+    let saved = super::read_pasted_login_target(&selected.id)
+        .unwrap()
+        .unwrap();
+    assert!(!super::is_pending_oauth_account(&saved));
+    assert_eq!(saved.email, EMAIL);
+    assert_eq!(saved.account_id.as_deref(), Some("work-a"));
+    assert_eq!(saved.user_id.as_deref(), Some("user-a"));
+    assert_eq!(saved.account_password.as_deref(), Some(PASSWORD));
+    assert_eq!(saved.two_factor_secret.as_deref(), Some(FACTOR));
+    let bytes = fs::read_to_string(&selected_path).unwrap();
+    assert!(
+        !bytes.contains(PASSWORD) && !bytes.contains(FACTOR) && !bytes.contains("offline-fixture")
+    );
+    assert!(fs::read(&other_path).unwrap() == other_bytes);
+    assert_eq!(super::collect_account_detail_file_ids().unwrap().len(), 2);
+    let group: Value = serde_json::from_str(&groups().snapshot().unwrap().data).unwrap();
+    assert_eq!(group[0]["accountIds"], json!([selected.id]));
+}
+
 fn run_phase(root: &Path, phase: &str) {
     // On Windows, overriding HOME alone does not redirect known folders.
     // Refuse to enter the migration or storage code unless both roots match.
@@ -115,6 +195,8 @@ fn run_phase(root: &Path, phase: &str) {
             assert!(root.join("codex_accounts.sqlite").is_file());
             assert!(root.join("account_groups.sqlite").is_file());
         }
+        "callback-save" => check_callback_storage(root, true),
+        "callback-reopen" => check_callback_storage(root, false),
         "edit" => {
             verify_records(root, PASSWORD, FACTOR);
             let index = super::read_saved_account_index().unwrap().unwrap();
@@ -465,6 +547,11 @@ fn pasted_logins_survive_restart_and_interrupted_index_write() {
             String::from_utf8_lossy(&output.stderr)
         );
     };
+    let callback = tempfile::tempdir().unwrap();
+    fs::write(callback.path().join(".paste-storage-test"), b"local test").unwrap();
+    for phase in ["insert", "callback-save", "callback-reopen"] {
+        run_in(callback.path(), phase);
+    }
     let legacy = tempfile::tempdir().unwrap();
     fs::write(legacy.path().join(".paste-storage-test"), b"local test").unwrap();
     run_in(legacy.path(), "legacy");

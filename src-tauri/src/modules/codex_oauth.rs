@@ -4,7 +4,6 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::TcpListener;
@@ -364,7 +363,7 @@ async fn prepare_proxy(login_id: String, input: String) -> Result<PendingOAuthPr
 }
 
 fn ensure_callback_listener_for_state(app_handle: &AppHandle, state: &OAuthState) {
-    if state.device_auth_id.is_some() {
+    if state.device_auth_id.is_some() || state.code.is_some() {
         return;
     }
     if state.expires_at <= now_timestamp() {
@@ -690,52 +689,8 @@ pub async fn start_device_auth(
     })
 }
 
-fn decode_query_component(value: &str) -> String {
-    urlencoding::decode(value)
-        .map(|v| v.into_owned())
-        .unwrap_or_else(|_| value.to_string())
-}
-
-fn parse_query_params(query: &str) -> HashMap<String, String> {
-    query
-        .split('&')
-        .filter_map(|pair| {
-            let mut parts = pair.splitn(2, '=');
-            let key = parts.next()?.trim();
-            if key.is_empty() {
-                return None;
-            }
-            let raw_value = parts.next().unwrap_or("");
-            Some((key.to_string(), decode_query_component(raw_value)))
-        })
-        .collect()
-}
-
-fn parse_callback_url(callback_url: &str, port: u16) -> Result<Url, String> {
-    let trimmed = callback_url.trim();
-    if trimmed.is_empty() {
-        return Err("回调链接不能为空".to_string());
-    }
-
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return Url::parse(trimmed).map_err(|e| format!("回调链接格式无效: {}", e));
-    }
-
-    if trimmed.starts_with('/') {
-        return Url::parse(format!("http://localhost:{}{}", port, trimmed).as_str())
-            .map_err(|e| format!("回调链接格式无效: {}", e));
-    }
-
-    Url::parse(
-        format!(
-            "http://localhost:{}/auth/callback?{}",
-            port,
-            trimmed.trim_start_matches('?')
-        )
-        .as_str(),
-    )
-    .map_err(|e| format!("回调链接格式无效: {}", e))
-}
+#[path = "codex_oauth_callback.rs"]
+mod callback;
 
 fn build_auth_url(redirect_uri: &str, code_challenge: &str, state: &str) -> String {
     let mut url = Url::parse(AUTH_ENDPOINT).expect("valid Codex OAuth authorize endpoint");
@@ -897,13 +852,6 @@ fn explicit_browser_uses_only_the_active_browser_login() {
 
 fn authorize_url_matches_pending(url: &Url, pending: &OAuthState) -> bool {
     Url::parse(&pending.auth_url).is_ok_and(|expected| expected == *url)
-}
-
-fn is_callback_navigation(url: &Url, callback_port: u16) -> bool {
-    url.scheme() == "http"
-        && url.host_str() == Some("localhost")
-        && url.port() == Some(callback_port)
-        && url.path() == "/auth/callback"
 }
 
 // Keep the hint out of persisted OAuth state and links copied from the desktop.
@@ -1641,7 +1589,18 @@ fn take_matching_login(
 // The listener checks its own login every 100 ms. Sending /cancel by port could hit
 // a different login that has already rebound that port.
 fn remove_oauth_state(login_id: Option<&str>, state: Option<&str>) -> Result<bool, String> {
+    remove_oauth_state_if(login_id, state, |_| true)
+}
+
+fn remove_oauth_state_if(
+    login_id: Option<&str>,
+    state: Option<&str>,
+    should_remove: impl FnOnce(&OAuthState) -> bool,
+) -> Result<bool, String> {
     let mut guard = OAUTH_STATE.lock().unwrap();
+    if !guard.as_ref().is_some_and(should_remove) {
+        return Ok(false);
+    }
     if take_matching_login(&mut guard, login_id, state)?.is_none() {
         return Ok(false);
     }
@@ -1827,7 +1786,7 @@ async fn start_callback_server(
     callback_url: String,
     app_handle: AppHandle,
 ) {
-    use tiny_http::Response;
+    use callback::Rejection;
     let timeout = std::time::Duration::from_secs(OAUTH_TIMEOUT_SECONDS as u64);
 
     logger::log_info(&format!(
@@ -1838,177 +1797,90 @@ async fn start_callback_server(
     ));
 
     let start = std::time::Instant::now();
-    let mut clear_state_on_exit = false;
-
     loop {
-        let should_stop = {
-            let oauth_state = OAUTH_STATE.lock().unwrap();
-            match oauth_state.as_ref() {
-                Some(state) => state.state != expected_state || state.login_id != expected_login_id,
-                None => true,
+        let expired = {
+            let guard = OAUTH_STATE.lock().unwrap();
+            let Some(current) = guard.as_ref() else {
+                return;
+            };
+            if current.state != expected_state
+                || current.login_id != expected_login_id
+                || current.port != port
+                || current.code.is_some()
+                || current.device_auth_id.is_some()
+            {
+                return;
             }
+            current.expires_at <= now_timestamp() || start.elapsed() >= timeout
         };
-
-        if should_stop {
-            logger::log_info(&format!(
-                "Codex OAuth 已取消或状态已变更，停止回调监听: login_id={}",
-                expected_login_id
-            ));
-            break;
-        }
-
-        if start.elapsed() > timeout {
-            logger::log_error(&format!(
-                "Codex OAuth 回调超时: login_id={}, callback_url={}, elapsed={}s",
-                expected_login_id,
-                callback_url,
-                start.elapsed().as_secs()
-            ));
-            clear_state_on_exit = true;
+        if expired {
             break;
         }
 
         if let Ok(Some(request)) = server.try_recv() {
-            let url = request.url().to_string();
-
-            if url.starts_with("/auth/callback") {
-                let has_query = url.contains('?');
-                logger::log_info(&format!(
-                    "Codex OAuth 收到回调请求: login_id={}, path=/auth/callback, has_query={}",
-                    expected_login_id, has_query
-                ));
-                let query = url.split('?').nth(1).unwrap_or("");
-                let params = parse_query_params(query);
-                let code = params.get("code").cloned().unwrap_or_default();
-                let state = params.get("state").cloned().unwrap_or_default();
-                logger::log_info(&format!(
-                    "Codex OAuth 回调参数检查: login_id={}, has_code={}, has_state={}",
-                    expected_login_id,
-                    !code.is_empty(),
-                    !state.is_empty()
-                ));
-
-                if state != expected_state {
-                    logger::log_warn(&format!(
-                        "Codex OAuth 回调 state 不匹配: login_id={}, expected_state={}, actual_state={}",
-                        expected_login_id, expected_state, state
-                    ));
-                    let response = Response::from_string("State mismatch").with_status_code(400);
-                    let _ = request.respond(response);
-                    continue;
-                }
-
-                if params.get("error_description").is_some_and(|text|
-                    crate::modules::codex_device_restrictions::explicit_message(text)) {
-                    crate::modules::codex_device_restrictions::observe(format!("login:{expected_login_id}"),
-                        crate::modules::codex_device_restrictions::OAUTH, "oauth_callback", None,
-                        crate::modules::codex_device_restrictions::now(), true).await;
-                    emit_device_auth_error(&app_handle, &expected_login_id, crate::modules::codex_device_restrictions::paused_message());
-                    let _ = request.respond(Response::from_string(crate::modules::codex_device_restrictions::paused_message()).with_status_code(403));
-                    break;
-                }
-
-                if code.is_empty() {
-                    let mut param_keys = params.keys().cloned().collect::<Vec<_>>();
-                    param_keys.sort();
-                    logger::log_warn(&format!(
-                        "Codex OAuth 回调缺少 code: login_id={}, param_keys={:?}",
-                        expected_login_id, param_keys
-                    ));
-                    let response = Response::from_string("Missing code").with_status_code(400);
-                    let _ = request.respond(response);
-                    continue;
-                }
-
-                let html = r#"<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <title>授权成功</title>
-    <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
-        .container { text-align: center; color: white; }
-        h1 { font-size: 2.5rem; margin-bottom: 1rem; }
-        p { font-size: 1.2rem; opacity: 0.9; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <h1>✅ 授权成功</h1>
-        <p>您可以关闭此窗口并返回应用</p>
-    </div>
-</body>
-</html>"#;
-
-                let response = Response::from_string(html).with_header(
-                    tiny_http::Header::from_bytes(
-                        &b"Content-Type"[..],
-                        &b"text/html; charset=utf-8"[..],
-                    )
-                    .unwrap(),
-                );
-                let _ = request.respond(response);
-
-                let login_id = {
-                    let mut oauth_state = OAUTH_STATE.lock().unwrap();
-                    if let Some(state_data) = oauth_state.as_mut() {
-                        if state_data.state == expected_state
-                            && state_data.login_id == expected_login_id
-                        {
-                            state_data.code = Some(code.clone());
-                            persist_state_to_disk(Some(state_data));
-                            Some(state_data.login_id.clone())
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
+            let received = callback::handle_request(request, port, |target| {
+                callback::receive(&expected_login_id, Some((&expected_state, port)), target)
+            });
+            match received {
+                Ok(()) => {
+                    // Preserve both desktop event names. The browser receipt does
+                    // not imply that token exchange or account saving succeeded.
+                    for event in ["codex-oauth-login-completed", "ghcp-oauth-login-completed"] {
+                        let _ = app_handle.emit(
+                            event,
+                            CodexOAuthLoginCallbackEvent {
+                                login_id: expected_login_id.clone(),
+                            },
+                        );
                     }
-                };
-
-                if let Some(login_id) = login_id {
-                    let _ = app_handle.emit(
-                        "codex-oauth-login-completed",
-                        CodexOAuthLoginCallbackEvent { login_id },
-                    );
-                    // 兼容新前端页面（GitHub Copilot 账号管理）使用的事件名。
-                    // 目前仍复用 Codex OAuth 的后端实现，因此在这里双发事件，前端可逐步迁移。
-                    let _ = app_handle.emit(
-                        "ghcp-oauth-login-completed",
-                        CodexOAuthLoginCallbackEvent {
-                            login_id: expected_login_id.clone(),
-                        },
-                    );
-                    logger::log_info(&format!(
-                        "Codex OAuth 回调校验通过并已通知前端: login_id={}",
-                        expected_login_id
-                    ));
                     if let Err(error) = close_oauth_window(&app_handle) {
                         logger::log_warn(&error);
                     }
+                    return;
                 }
-
-                break;
-            } else if url.starts_with("/cancel") {
-                let response = Response::from_string("Login cancelled").with_status_code(200);
-                let _ = request.respond(response);
-                clear_oauth_state_if_matches(&expected_state, &expected_login_id);
-                logger::log_info(&format!(
-                    "Codex OAuth 收到本地取消请求: login_id={}",
-                    expected_login_id
-                ));
-                break;
-            } else {
-                let response = Response::from_string("Not Found").with_status_code(404);
-                let _ = request.respond(response);
+                Err(Rejection::DeviceLimit) => {
+                    if remove_oauth_state_if(
+                        Some(&expected_login_id),
+                        Some(&expected_state),
+                        |current| current.code.is_none(),
+                    )
+                    .unwrap_or(false)
+                    {
+                        use crate::modules::codex_device_restrictions as restrictions;
+                        restrictions::observe(
+                            format!("login:{expected_login_id}"),
+                            restrictions::OAUTH,
+                            "oauth_callback",
+                            None,
+                            restrictions::now(),
+                            true,
+                        )
+                        .await;
+                        let _ = app_handle.emit(
+                            "codex-device-auth-error",
+                            CodexDeviceAuthErrorEvent {
+                                login_id: expected_login_id,
+                                error: restrictions::paused_message(),
+                            },
+                        );
+                    }
+                    return;
+                }
+                Err(Rejection::AlreadyReceived | Rejection::Replaced) => return,
+                Err(Rejection::Expired) => break,
+                Err(Rejection::Invalid) => {}
             }
         }
 
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
     }
 
-    if clear_state_on_exit {
-        clear_oauth_state_if_matches(&expected_state, &expected_login_id);
+    // A manual callback may have won the race with the listener's last tick.
+    if remove_oauth_state_if(Some(&expected_login_id), Some(&expected_state), |current| {
+        current.code.is_none()
+    })
+    .unwrap_or(false)
+    {
         logger::log_info(&format!(
             "Codex OAuth 已在超时后清理状态: login_id={}",
             expected_login_id
@@ -2285,56 +2157,15 @@ pub fn cancel_oauth_flow_for(login_id: Option<&str>) -> Result<bool, String> {
     remove_oauth_state(login_id, None)
 }
 
-pub fn submit_callback_url(login_id: &str, callback_url: &str) -> Result<(), String> {
+/// Return true only for the first receipt. The same callback may also arrive
+/// via HTTP while the manual submission is in flight.
+pub fn submit_callback_url(login_id: &str, callback_url: &str) -> Result<bool, String> {
     hydrate_oauth_state_if_missing();
-    let (expected_state, port) = {
-        let guard = OAUTH_STATE.lock().unwrap();
-        let state = guard
-            .as_ref()
-            .ok_or_else(|| OAUTH_SESSION_MISSING.to_string())?;
-        if state.login_id != login_id {
-            return Err("OAuth loginId 不匹配".to_string());
-        }
-        (state.state.clone(), state.port)
-    };
-
-    let parsed = parse_callback_url(callback_url, port)?;
-    if parsed.path() != "/auth/callback" {
-        return Err("回调链接路径无效，必须为 /auth/callback".to_string());
+    match callback::receive(login_id, None, callback_url) {
+        Ok(()) => Ok(true),
+        Err(callback::Rejection::AlreadyReceived) => Ok(false),
+        Err(reason) => Err(reason.message()),
     }
-
-    let params = parse_query_params(parsed.query().unwrap_or_default());
-    let code = params
-        .get("code")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "回调链接中缺少 code 参数".to_string())?
-        .to_string();
-    let state = params
-        .get("state")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "回调链接中缺少 state 参数".to_string())?;
-
-    if state != expected_state {
-        return Err("回调 state 校验失败，请确认粘贴的是当前登录会话链接".to_string());
-    }
-
-    let mut guard = OAUTH_STATE.lock().unwrap();
-    let current = guard
-        .as_mut()
-        .ok_or_else(|| OAUTH_SESSION_MISSING.to_string())?;
-    if current.login_id != login_id {
-        return Err("OAuth loginId 不匹配".to_string());
-    }
-    current.code = Some(code);
-    persist_state_to_disk(Some(current));
-
-    logger::log_info(&format!(
-        "Codex OAuth 已接收手动回调链接: login_id={}",
-        login_id
-    ));
-    Ok(())
 }
 
 pub fn restore_pending_oauth_listener(app_handle: AppHandle) {
