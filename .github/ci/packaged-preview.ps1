@@ -61,8 +61,19 @@ function Set-PreviewInput([object]$item,[string]$text) {
   Start-Sleep -Milliseconds 560
 }
 function Get-LoginOptions([int]$expected) {
+  $reopened=$false
   for($n=0;$n -lt 20;$n++){
     $list=Find-PreviewElement '选择一个账号登录|Choose an account to sign in' 'ControlType.List$' 1
+    if(!$list -and !$reopened -and $n -ge 2){
+      $field=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
+      $query=$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+      $wanted=if($expected -eq 2){$group}else{'birch-ui'}
+      if($query -cne $wanted){throw 'Search query was lost'}
+      Write-Host 'Diagnostic: query retained, reopening collapsed choices with the drop-down control'
+      $reopened=$true
+      Invoke-PreviewElement (Find-PreviewElement '^(选择一个账号登录|Choose an account to sign in)$' 'Button')
+      continue
+    }
     if($list) {
       $options=@($list.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | Where-Object {
         $_.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem -and $_.Current.Name.Contains($group)
@@ -146,17 +157,24 @@ foreach($part in 1,2,3){
     if($part -ge 2){
       $step='account picker'
       Invoke-PreviewElement (Find-PreviewElement '^OAuth (Authorization|授权)$' 'Button')
+      Start-Sleep -Milliseconds 1800
       $search=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
       $step='group search'
       Set-PreviewInput $search $group
       $groupItems=@(Get-LoginOptions 2)
       Confirm-Checkpoint 'group search returned both imported records'
       $step='email search'
+      $search=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
       Set-PreviewInput $search 'birch-ui'
       $single=@(Get-LoginOptions 1)
       Confirm-Checkpoint 'email search narrowed the group to one result'
       $step='select the single result'
-      Invoke-PreviewElement $single[0]
+      try {Invoke-PreviewElement $single[0]} catch [System.Management.Automation.MethodInvocationException] {
+        if(Find-PreviewElement 'Change account|更换账号' 'Button' 1) {throw 'Unexpected stale selection'}
+        Write-Host 'Diagnostic: refreshing stale Windows UI Automation option reference'
+        $again=@(Get-LoginOptions 1)
+        Invoke-PreviewElement $again[0]
+      }
       $null=Find-PreviewElement 'Change account|更换账号' 'Button'
       Confirm-Checkpoint "selected a saved account after restart $part"
       $step='edit selected record'
