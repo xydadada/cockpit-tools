@@ -4,6 +4,7 @@ $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/preview-ui-19f0') { throw 'Only on the fork disposable machine' }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
 $package=Join-Path $env:RUNNER_TEMP 'preview'
 $exe=Join-Path $package 'cockpit-tools.exe'
 $meta=Get-Content -Raw -LiteralPath (Join-Path $package 'preview.json') | ConvertFrom-Json
@@ -60,18 +61,23 @@ function Set-PreviewInput([object]$item,[string]$text) {
   $pattern.SetValue($text)
   Start-Sleep -Milliseconds 560
 }
+function Send-PickerKeys([string]$keys){
+  $field=Find-PreviewElement '^(Pending account|待授权账号)$' 'ComboBox'
+  if(!$field.Current.HasKeyboardFocus){$field.SetFocus();Start-Sleep -Milliseconds 160}
+  if(!$field.Current.HasKeyboardFocus -or $script:window.Current.ProcessId -ne $proc.Id){throw 'Picker does not own focus'}
+  [Windows.Forms.SendKeys]::SendWait($keys)
+  Start-Sleep -Milliseconds 180
+}
 function Get-LoginOptions([int]$expected) {
-  $reopened=$false
-  for($n=0;$n -lt 20;$n++){
+  for($n=0;$n -lt 12;$n++){
     $list=Find-PreviewElement '选择一个账号登录|Choose an account to sign in' 'ControlType.List$' 1
-    if(!$list -and !$reopened -and $n -ge 2){
+    if(!$list -and $n -in 1,4,8){
       $field=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
       $query=$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
       $wanted=if($expected -eq 2){$group}else{'birch-ui'}
       if($query -cne $wanted){throw 'Search query was lost'}
-      Write-Host 'Diagnostic: query retained, reopening collapsed choices with the drop-down control'
-      $reopened=$true
-      Invoke-PreviewElement (Find-PreviewElement '^(选择一个账号登录|Choose an account to sign in)$' 'Button')
+      Write-Host 'Diagnostic: query retained, reopening choices with ArrowDown'
+      Send-PickerKeys '{DOWN}'
       continue
     }
     if($list) {
@@ -157,7 +163,7 @@ foreach($part in 1,2,3){
     if($part -ge 2){
       $step='account picker'
       Invoke-PreviewElement (Find-PreviewElement '^OAuth (Authorization|授权)$' 'Button')
-      Start-Sleep -Milliseconds 1800
+      Start-Sleep -Milliseconds 650
       $search=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
       $step='group search'
       Set-PreviewInput $search $group
@@ -169,12 +175,9 @@ foreach($part in 1,2,3){
       $single=@(Get-LoginOptions 1)
       Confirm-Checkpoint 'email search narrowed the group to one result'
       $step='select the single result'
-      try {Invoke-PreviewElement $single[0]} catch [System.Management.Automation.MethodInvocationException] {
-        if(Find-PreviewElement 'Change account|更换账号' 'Button' 1) {throw 'Unexpected stale selection'}
-        Write-Host 'Diagnostic: refreshing stale Windows UI Automation option reference'
-        $again=@(Get-LoginOptions 1)
-        Invoke-PreviewElement $again[0]
-      }
+      Send-PickerKeys '{DOWN}'
+      $single=@(Get-LoginOptions 1)
+      Send-PickerKeys '{ENTER}'
       $null=Find-PreviewElement 'Change account|更换账号' 'Button'
       Confirm-Checkpoint "selected a saved account after restart $part"
       $step='edit selected record'
