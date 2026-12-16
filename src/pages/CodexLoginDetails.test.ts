@@ -3,7 +3,7 @@ import test from "node:test";
 import { Children, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { deferred, loadHookModule, settlePromises } from "../../tests/helpers/reactHookHarness";
-import { getMfaOtpToken, getMfaTimeRemaining } from "../utils/mfaVault";
+import { codexOtpPreview } from "../utils/codexLoginOtp";
 
 const file = new URL("./CodexLoginDetails.tsx", import.meta.url);
 const t = (key: string, args?: { seconds?: number; time?: number }) =>
@@ -41,7 +41,7 @@ test("reveals are scoped to one key and expire after backgrounding, sleep or clo
   const { timers, time, globals } = clock();
   const h = loadHookModule(file, {
     "../hooks/useMfaCountdown": { useMfaSecond: () => Math.floor(time.now / 1000) },
-    "../utils/mfaVault": { getMfaOtpToken, getMfaTimeRemaining },
+    "../utils/codexLoginOtp": { codexOtpPreview },
   }, globals);
   // Public RFC 6238 vector, 6-digit truncation.
   const key = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -92,6 +92,54 @@ test("reveals are scoped to one key and expire after backgrounding, sleep or clo
   render();
   h.unmount();
   assert.equal(timers.size, 0);
+});
+
+test("editor refreshes across a full period and rechecks the clock before copying", () => {
+  const { time, globals } = clock();
+  const h = loadHookModule(file, {
+    "../hooks/useMfaCountdown": { useMfaSecond: () => Math.floor(time.now / 1000) },
+    "../utils/codexLoginOtp": { codexOtpPreview },
+  }, globals);
+  const copies: string[] = [];
+  const render = (secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") => h.render(() =>
+    h.exports.CodexNoteOtp({ secret, t, saving: false, copied: false, onCopy: (code: string) => copies.push(code) }));
+  assert.match(renderToStaticMarkup(render()), /287082/);
+  const delayed = controls(render())[0];
+  delayed.onClick();
+  time.now = 57000;
+  delayed.onClick();
+  assert.deepEqual(copies, ["287082"]);
+  assert.equal(controls(render())[0].disabled, true);
+  assert.match(renderToStaticMarkup(render()), /Refreshes in 3s/);
+  assert.doesNotMatch(renderToStaticMarkup(render()), /287082/);
+  time.now = 86000;
+  assert.match(renderToStaticMarkup(render()), /359152/);
+  delayed.onClick();
+  assert.deepEqual(copies, ["287082", "359152"]);
+  assert.equal(controls(render("234567")).length, 0);
+  assert.match(renderToStaticMarkup(render("234567")), /twoFactorSecretInvalid/);
+  h.unmount();
+});
+
+test("the authenticator list never substitutes raw secret characters for a missing code", () => {
+  const { time, globals } = clock();
+  const h = loadHookModule(file, {
+    "../hooks/useMfaCountdown": { useMfaSecond: () => Math.floor(time.now / 1000) },
+    "../utils/codexLoginOtp": { codexOtpPreview },
+  }, globals);
+  const records = ["234567", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"].map((secret, id) =>
+    ({ secret, id: String(id), accountName: "", time: 0 }));
+  const render = () => h.render(() => h.exports.CodexNoteKeyPicker({ t, records, selected: "", onSelect() {} }));
+  assert.equal(controls(render())[0].disabled, true);
+  assert.equal(controls(render())[1].disabled, false);
+  assert.match(renderToStaticMarkup(render()), /287082/);
+  time.now = 58000;
+  const waiting = renderToStaticMarkup(render());
+  assert.match(waiting, /2s/);
+  assert.doesNotMatch(waiting, /234567|GEZDG|287082/);
+  time.now = 60000;
+  assert.match(renderToStaticMarkup(render()), /359152/);
+  h.unmount();
 });
 
 test("a suspended countdown resynchronizes once with the current second and stops on unmount", () => {

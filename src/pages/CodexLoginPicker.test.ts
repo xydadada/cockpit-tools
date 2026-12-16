@@ -4,7 +4,8 @@ import { Children, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { deferred, loadHookModule, settlePromises } from "../../tests/helpers/reactHookHarness";
 import * as login from "../utils/codexSavedLogin";
-import { getMfaOtpToken, getMfaTimeRemaining } from "../utils/mfaVault";
+import { codexOtpPreview } from "../utils/codexLoginOtp";
+import { getMfaOtpToken } from "../utils/mfaVault";
 
 type Control = {
   children?: ReactNode;
@@ -300,7 +301,7 @@ test("the selected account code and countdown use a single clock and hide during
   };
   const h = loadHookModule(new URL("./CodexLoginDetails.tsx", import.meta.url), {
     "../hooks/useMfaCountdown": { useMfaSecond: () => clock.now },
-    "../utils/mfaVault": { getMfaOtpToken, getMfaTimeRemaining },
+    "../utils/codexLoginOtp": { codexOtpPreview },
   }, { window: events, document: events });
   const render = () => h.render(() => h.exports.CodexLoginOtp({ t, secret }));
   const html = () => renderToStaticMarkup(render());

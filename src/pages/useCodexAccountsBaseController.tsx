@@ -38,7 +38,7 @@ import { type CodexWakeupTestOpenRequest } from "../components/codex/CodexWakeup
 import { useProviderAccountsPage } from "../hooks/useProviderAccountsPage";
 import { setActiveGroupTab } from "../services/platformGroupService";
 import { usePlatformRuntimeSupport } from "../hooks/usePlatformRuntimeSupport";
-import { useMfaCountdown } from "../hooks/useMfaCountdown";
+import { parseCodexLoginSecret } from "../utils/codexLoginOtp";
 import { useLaunchTerminalOptions } from "../hooks/useLaunchTerminalOptions";
 import type { SingleSelectFilterOption } from "../components/SingleSelectFilterDropdown";
 import type { CodexAccount } from "../types/codex";
@@ -49,7 +49,7 @@ import { CODEX_CUSTOM_SORT_ACTIVE_KEY } from "../utils/codexAccountOverview";
 import { useSponsorStore } from "../stores/useSponsorStore";
 import { buildCodexExportContent, buildCodexExportFileNameBase, hasCodexExportAgentIdentity, hasCodexExportSensitiveNotes, type CodexExportFormat } from "../utils/codexExportFormats";
 import { readAccountsOverviewFilterPersistenceEnabled, readAccountsOverviewFilterStringArray, resolveAccountSortMode } from "../utils/accountsOverviewFilterPersistence";
-import { getMfaOtpToken, parseMfaCredentialInput, type MfaRecord } from "../utils/mfaVault";
+import type { MfaRecord } from "../utils/mfaVault";
 import { findFirstMailVerificationCode } from "../utils/mailVerificationCode";
 import { buildCodexAccountNoteForm, buildExportFileName, CODEX_BATCH_IMPORT_SESSION_STORAGE_KEY, CODEX_FILTER_PERSISTENCE_SCOPE, CODEX_HIDE_RELAY_QUOTA_LEGACY_KEY, CODEX_LOCAL_ACCESS_ADDRESS_KIND_KEY, CODEX_LOCAL_ACCESS_EXPANDED_KEY, CODEX_OVERVIEW_LAYOUT_MODE_KEY, EMPTY_CODEX_ACCOUNT_NOTE_FORM, FILTER_TYPES_FIELD, getCodexAccountNoteTitle, getDirectoryPath, GROUP_FILTER_FIELD, hasCodexAccountNoteDetails, hasCodexAccountNoteFormDetails, isHttpLikeUrl, joinFilePath, normalizeCodexOverviewLayoutMode, normalizeHttpBaseUrl, normalizeLocalAccessAddressKind, persistLocalAccessAddressKind, SEARCH_QUERY_FIELD, shouldAutoHideBatchDeleteJob, type CodexAccountNoteFieldErrors, type CodexAccountNoteFormState, type CodexAccountNoteMailPreviewSnapshot, type CodexAccountNoteMailPreviewState, type CodexBatchImportFilter, type CodexCliLaunchModalState, type CodexOverviewGeneralConfig, type CodexOverviewLayoutMode } from "./codexAccountsControllerModel";
 import { matchesCodexBatchImportQuota } from "../utils/codexBatchImportQueue";
@@ -367,6 +367,7 @@ export function useCodexAccountsBaseController() {
     const [editingAccountNoteId, setEditingAccountNoteId] = useState<
       string | null
     >(null);
+    const editingSecretChanged = useRef(false);
     const [editingAccountNoteForm, setEditingAccountNoteForm] =
       useState<CodexAccountNoteFormState>(EMPTY_CODEX_ACCOUNT_NOTE_FORM);
     const [accountNoteFieldErrors, setAccountNoteFieldErrors] =
@@ -2137,10 +2138,6 @@ export function useCodexAccountsBaseController() {
       activeAccountNoteMode === "pendingOAuth"
         ? pendingOAuthNoteForm
         : editingAccountNoteForm;
-    const mfaTimeRemaining = useMfaCountdown(
-      Boolean(activeAccountNoteMode) && activeAccountNoteForm.twoFactorSecret.trim().length > 0,
-      activeAccountNoteForm.twoFactorSecret,
-    );
     const activeAccountNoteSaving =
       savingAccountNote ||
       (activeAccountNoteMode === "pendingOAuth" && savingPendingOAuthAccount);
@@ -2276,6 +2273,7 @@ export function useCodexAccountsBaseController() {
             twoFactorSecret: undefined,
           }));
         } else {
+          if ("twoFactorSecret" in update) editingSecretChanged.current = true;
           setEditingAccountNoteForm((prev) => ({ ...prev, ...update }));
         }
         setAccountNoteFieldErrors((prev) => ({
@@ -2309,6 +2307,7 @@ export function useCodexAccountsBaseController() {
         refreshSavedMfaRecords();
         setAccountNoteError(null);
         loadAccountNote(() => readCodexAccountForEditing(snapshot), account => {
+          editingSecretChanged.current = false;
           setEditingAccountNoteForm(buildCodexAccountNoteForm(account));
           void fetchAccountNoteMailPreviewForUrl(account.mail_url ?? "");
         }, error => setAccountNoteError(error ? t('messages.actionFailed', {
@@ -2378,24 +2377,21 @@ export function useCodexAccountsBaseController() {
       setAccountNoteError(null);
       setAccountNoteFieldErrors({});
       try {
-        const rawTwoFactorSecret = activeAccountNoteForm.twoFactorSecret.trim();
+        // A note-only edit must not rewrite a legacy key or undo a concurrent key change.
+        const updateSecret = activeAccountNoteMode === "pendingOAuth" || editingSecretChanged.current;
+        const rawTwoFactorSecret = updateSecret ? activeAccountNoteForm.twoFactorSecret.trim() : "";
         const parsedTwoFactorSecret = rawTwoFactorSecret
-          ? parseMfaCredentialInput(rawTwoFactorSecret)
+          ? parseCodexLoginSecret(rawTwoFactorSecret)
           : null;
         if (rawTwoFactorSecret && !parsedTwoFactorSecret) {
           setAccountNoteFieldErrors({
-            twoFactorSecret: t(
-              "codex.accountNote.twoFactorSecretInvalid",
-              "2FA 秘钥格式无效，请输入 Base32 secret 或 otpauth:// 链接",
-            ),
+            twoFactorSecret: t("codex.accountNote.twoFactorSecretInvalid"),
           });
           return;
         }
-        const normalizedTwoFactorSecret =
-          parsedTwoFactorSecret?.secret ?? rawTwoFactorSecret;
         const noteUpdate = {
           note: activeAccountNoteForm.note,
-          twoFactorSecret: normalizedTwoFactorSecret,
+          ...(updateSecret ? { twoFactorSecret: parsedTwoFactorSecret ?? "" } : {}),
           accountPassword: activeAccountNoteForm.accountPassword,
           phoneNumber: activeAccountNoteForm.phoneNumber,
           mailUrl: activeAccountNoteForm.mailUrl,
@@ -2454,11 +2450,6 @@ export function useCodexAccountsBaseController() {
       store,
       t,
     ]);
-
-    const activeAccountNoteOtpToken = useMemo(() => {
-      const secret = activeAccountNoteForm.twoFactorSecret.trim();
-      return secret ? getMfaOtpToken(secret) : "";
-    }, [activeAccountNoteForm.twoFactorSecret, mfaTimeRemaining]);
 
     const copyAccountNoteValue = useCallback(
       async (copyKey: string, value?: string | null) => {
@@ -2548,7 +2539,6 @@ export function useCodexAccountsBaseController() {
     reauthorizeAccountNoteEmail,
     activeAccountNoteForm,
     activeAccountNoteMode,
-    activeAccountNoteOtpToken,
     activeAccountNoteSaving,
     activeAccountUsesPersonalAccessToken,
     activeBatchImportCheckQuota,
@@ -2704,7 +2694,6 @@ export function useCodexAccountsBaseController() {
     localAccessState,
     maskAccountText,
     message,
-    mfaTimeRemaining,
     normalizeTag,
     openAccountNoteModal,
     openCodexAddModal,

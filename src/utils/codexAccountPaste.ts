@@ -1,4 +1,4 @@
-import { normalizeStrictBase32 } from "./mfaVault";
+import { normalizeCodexBase32 } from "./codexLoginOtp";
 import { codexLoginEmailKey, isCodexLoginEmail } from "./codexSavedLogin";
 
 // Only the existing four-column importer understands recovery mail URLs.
@@ -58,17 +58,9 @@ export function parseCodexAccountRow(line: string) {
   const rawKey = line.slice(last + 4).trim();
   if (!isCodexLoginEmail(email) || /\p{Cc}/u.test(accountPassword) ||
       accountPassword !== accountPassword.trim() ||
-      accountPassword.includes("----") || !/^[a-zA-Z2-7=\s-]+$/.test(rawKey)) return null;
-  const normalized = normalizeStrictBase32(rawKey);
-  if (!normalized) return null;
-  const key = normalized.replace(/=+$/, "");
-  // Match the native decoder. Bits after the last complete byte must be zero.
-  const unusedBits = (key.length * 5) % 8;
-  const lastDigit = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(key.slice(-1));
-  if (key.length < 16 || [1, 3, 6].includes(key.length % 8) ||
-      (lastDigit & ((1 << unusedBits) - 1)) !== 0 ||
-      (normalized !== key && normalized.length % 8 !== 0) ||
-      normalized.length - key.length > 6) return null;
+      accountPassword.includes("----")) return null;
+  const key = normalizeCodexBase32(rawKey);
+  if (!key) return null;
   return { email, accountPassword, twoFactorSecret: key };
 }
 

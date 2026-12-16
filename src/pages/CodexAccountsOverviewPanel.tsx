@@ -30,7 +30,7 @@ import { MultiSelectFilterDropdown } from "../components/MultiSelectFilterDropdo
 import { SingleSelectFilterDropdown } from "../components/SingleSelectFilterDropdown";
 import { SingleSelectDropdown } from "../components/SingleSelectDropdown";
 import { formatCodexQuotaPoolPlanLabel, formatCodexQuotaPoolPercent, formatCodexQuotaPoolWindowLabel } from "../utils/codexQuotaPool";
-import { getMfaOtpToken } from "../utils/mfaVault";
+import { CodexNoteOtp, CodexNoteKeyPicker } from "./CodexLoginDetails";
 import type { CodexExportFormat } from "../utils/codexExportFormats";
 import type { CodexAccountsViewProps } from "./CodexAccountsView";
 import { CodexAddAccountDialog } from "./CodexAddAccountDialog";
@@ -66,7 +66,6 @@ export function CodexAccountsOverviewPanel(
     activeAccountNoteEmail,
     activeAccountNoteForm,
     activeAccountNoteMode,
-    activeAccountNoteOtpToken,
     activeAccountNoteSaving,
     activeAccountUsesPersonalAccessToken,
     activeGroup,
@@ -121,8 +120,6 @@ export function CodexAccountsOverviewPanel(
     filterTypes,
     formatCodexAccountNoteMailPreviewTime,
     formatCodexManagedApiKeyOptionLabel,
-    formatMfaRecordOption,
-    formatMfaSecretPreview,
     formatResetCreditAbsoluteTime,
     formatResetCreditTime,
     formattedExportJsonContent,
@@ -224,7 +221,6 @@ export function CodexAccountsOverviewPanel(
     managedProvidersLoading,
     maskAccountText,
     message,
-    mfaTimeRemaining,
     moveCustomSortAccount,
     openCodexAddModal,
     openCodexApiServicePage,
@@ -2560,6 +2556,16 @@ export function CodexAccountsOverviewPanel(
                           spellCheck={false}
                           autoCapitalize="off"
                           value={activeAccountNoteForm.twoFactorSecret}
+                          onPaste={(event) => {
+                            // Single-line inputs strip line breaks and can merge two valid keys.
+                            const value = event.clipboardData.getData("text/plain").trim();
+                            if (/[\r\n]/.test(value)) {
+                              event.preventDefault();
+                              event.currentTarget.setCustomValidity(t("codex.accountNote.twoFactorSecretInvalid"));
+                              event.currentTarget.reportValidity();
+                              event.currentTarget.setCustomValidity("");
+                            }
+                          }}
                           onChange={(event) => {
                             updateActiveAccountNoteForm({
                               twoFactorSecret: event.target.value,
@@ -2637,98 +2643,22 @@ export function CodexAccountsOverviewPanel(
                           )}
                         </button>
                       </div>
-                      {accountNoteMfaPickerOpen &&
-                      savedMfaRecords.length > 0 ? (
-                        <div
-                          className="codex-account-note-mfa-picker"
-                          role="listbox"
-                          aria-label={t(
-                            "mfaQuick.selectLabel",
-                            "选择 2FA 秘钥",
-                          )}
-                        >
-                          {savedMfaRecords.map((record) => {
-                            const title = formatMfaRecordOption(
-                              record,
-                              t("mfaQuick.unnamedSecret", "未命名秘钥"),
-                            );
-                            const remark = record.remark?.trim();
-                            const isSelected =
-                              record.secret.trim() ===
-                              activeAccountNoteForm.twoFactorSecret.trim();
-                            const token = getMfaOtpToken(record.secret);
-                            return (
-                              <button
-                                key={record.id}
-                                type="button"
-                                className={`codex-account-note-mfa-option ${isSelected ? "is-selected" : ""}`}
-                                onClick={() => {
-                                  updateActiveAccountNoteForm({
-                                    twoFactorSecret: record.secret,
-                                  });
-                                  setAccountNoteMfaPickerOpen(false);
-                                }}
-                              >
-                                <span className="codex-account-note-mfa-option__main">
-                                  <strong title={title}>{title}</strong>
-                                  {remark ? (
-                                    <em title={remark}>{remark}</em>
-                                  ) : null}
-                                </span>
-                                <span className="codex-account-note-mfa-option__side">
-                                  {isSelected ? <Check size={14} /> : null}
-                                  {token ||
-                                    formatMfaSecretPreview(record.secret)}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ) : null}
+                      {accountNoteMfaPickerOpen && savedMfaRecords.length > 0 && (
+                        <CodexNoteKeyPicker t={t} records={savedMfaRecords}
+                          selected={activeAccountNoteForm.twoFactorSecret}
+                          onSelect={(twoFactorSecret) => {
+                            updateActiveAccountNoteForm({ twoFactorSecret });
+                            setAccountNoteMfaPickerOpen(false);
+                          }} />
+                      )}
                       {accountNoteFieldErrors.twoFactorSecret ? (
                         <span className="codex-account-note-field-error">
                           {accountNoteFieldErrors.twoFactorSecret}
                         </span>
-                      ) : activeAccountNoteForm.twoFactorSecret.trim() &&
-                        activeAccountNoteOtpToken ? (
-                        <div className="codex-account-note-otp-preview">
-                          <span>
-                            {t("codex.accountNote.currentOtp", "当前验证码")}
-                          </span>
-                          <strong>{activeAccountNoteOtpToken}</strong>
-                          <button
-                            type="button"
-                            className="codex-account-note-icon-btn"
-                            onClick={() =>
-                              void copyAccountNoteValue(
-                                "modal:otp",
-                                getMfaOtpToken(activeAccountNoteForm.twoFactorSecret),
-                              )
-                            }
-                            disabled={activeAccountNoteSaving}
-                            aria-label={t("common.copy", "复制")}
-                            title={t("common.copy", "复制")}
-                          >
-                            {accountNoteCopiedKey === "modal:otp" ? (
-                              <Check size={14} />
-                            ) : (
-                              <Copy size={14} />
-                            )}
-                          </button>
-                          <em>
-                            {t("codex.accountNote.otpRemaining", {
-                              defaultValue: "{{seconds}}秒",
-                              seconds: mfaTimeRemaining,
-                            })}
-                          </em>
-                        </div>
                       ) : activeAccountNoteForm.twoFactorSecret.trim() ? (
-                        <span className="codex-account-note-field-error">
-                          {t(
-                            "codex.accountNote.twoFactorSecretInvalid",
-                            "2FA 秘钥格式无效，请输入 Base32 secret 或 otpauth:// 链接",
-                          )}
-                        </span>
+                        <CodexNoteOtp t={t} secret={activeAccountNoteForm.twoFactorSecret}
+                          saving={activeAccountNoteSaving} copied={accountNoteCopiedKey === "modal:otp"}
+                          onCopy={(code) => void copyAccountNoteValue("modal:otp", code)} />
                       ) : null}
                     </label>
                     <label className="codex-account-note-field">

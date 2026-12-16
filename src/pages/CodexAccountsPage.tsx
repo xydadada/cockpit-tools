@@ -8,7 +8,7 @@ import { useCodexAddGrokController } from "./useCodexAddGrokController";
 import { useCodexAccountsLocalAccessController } from "./useCodexAccountsLocalAccessController";
 import { useCodexAccountsOverviewController } from "./useCodexAccountsOverviewController";
 import { useCodexAccountsRenderers } from "./useCodexAccountsRenderers";
-import { CODEX_TOKEN_SINGLE_EXAMPLE, CODEX_TOKEN_SESSION_EXAMPLE, CODEX_TOKEN_BATCH_EXAMPLE, OPENAI_OFFICIAL_PRESET_ID, formatCodexAccountNoteMailPreviewTime, formatMfaRecordOption, formatMfaSecretPreview, formatCodexManagedApiKeyOptionLabel } from "./codexAccountsControllerModel";
+import { CODEX_TOKEN_SINGLE_EXAMPLE, CODEX_TOKEN_SESSION_EXAMPLE, CODEX_TOKEN_BATCH_EXAMPLE, OPENAI_OFFICIAL_PRESET_ID, formatCodexAccountNoteMailPreviewTime, formatCodexManagedApiKeyOptionLabel } from "./codexAccountsControllerModel";
 
 
 
@@ -34,7 +34,6 @@ export function useCodexAccountsPageController() {
     reauthorizeAccountNoteEmail,
     activeAccountNoteForm,
     activeAccountNoteMode,
-    activeAccountNoteOtpToken,
     activeAccountNoteSaving,
     activeAccountUsesPersonalAccessToken,
     activeBatchImportCheckQuota,
@@ -148,7 +147,6 @@ export function useCodexAccountsPageController() {
     localAccessState,
     maskAccountText,
     message,
-    mfaTimeRemaining,
     openAccountNoteModal,
     openCodexAddModal,
     openFormattedExportSavedDirectory,
@@ -603,7 +601,6 @@ export function useCodexAccountsPageController() {
     reauthorizeAccountNoteEmail,
     activeAccountNoteForm,
     activeAccountNoteMode,
-    activeAccountNoteOtpToken,
     activeAccountNoteSaving,
     activeAccountUsesPersonalAccessToken,
     activeBatchImportCheckQuota,
@@ -726,8 +723,6 @@ export function useCodexAccountsPageController() {
     filterTypes,
     formatCodexAccountNoteMailPreviewTime,
     formatCodexManagedApiKeyOptionLabel,
-    formatMfaRecordOption,
-    formatMfaSecretPreview,
     formatResetCreditAbsoluteTime,
     formatResetCreditTime,
     formattedExportJsonContent,
@@ -895,7 +890,6 @@ export function useCodexAccountsPageController() {
     managedProvidersLoading,
     maskAccountText,
     message,
-    mfaTimeRemaining,
     moveCustomSortAccount,
     newManagedProviderNameInput,
     oauthAccounts,

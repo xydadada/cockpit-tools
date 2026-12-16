@@ -7,7 +7,6 @@ import { CODEX_API_PROVIDER_CUSTOM_ID, findCodexApiProviderPresetById } from "..
 import { normalizeApiKeyFunOfficialUrl, resolveApiKeyFunWireApi } from "../utils/apikeyFunLinks";
 import { type CodexModelProvider, type CodexModelProviderUsageSummary } from "../services/codexModelProviderService";
 import type { Sponsor } from "../types/sponsor";
-import { type MfaRecord } from "../utils/mfaVault";
 import { type MailVerificationCodePreview } from "../utils/mailVerificationCode";
 
 
@@ -216,22 +215,6 @@ export function formatCodexAccountNoteMailPreviewTime(timestamp: number): string
     second: "2-digit",
     hour12: false,
   }).format(date);
-}
-
-export function formatMfaRecordOption(record: MfaRecord, fallback: string): string {
-  const accountName = record.accountName.trim();
-  if (accountName) return accountName;
-  const secret = record.secret.trim();
-  if (!secret) return fallback;
-  if (secret.length <= 14) return secret;
-  return `${secret.slice(0, 6)}...${secret.slice(-4)}`;
-}
-
-export function formatMfaSecretPreview(secret: string): string {
-  const trimmed = secret.trim();
-  if (!trimmed) return "";
-  if (trimmed.length <= 12) return trimmed;
-  return `${trimmed.slice(0, 5)}...${trimmed.slice(-4)}`;
 }
 
 export function isPendingOAuthCodexAccount(account?: CodexAccount | null): boolean {

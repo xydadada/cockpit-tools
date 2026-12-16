@@ -1,3 +1,4 @@
+import { parseCodexLoginSecret } from '../utils/codexLoginOtp';
 import { guideAdded, guideUsed } from '../components/account-guide/model';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
@@ -39,7 +40,7 @@ const progress = handlers('../components/CodexInstanceLaunchProgressModal.tsx', 
   'reauthorizeAccount', 'continueInstanceLaunch', 'retryLaunch',
 ]);
 const switchOnly = handlers('../components/CodexSwitchProgressModal.tsx', ['handleReauthorize', 'retrySwitch']);
-const base = handlers('./useCodexAccountsBaseController.tsx', ['openFromRequest', 'openCodexAddModal']);
+const base = handlers('./useCodexAccountsBaseController.tsx', ['openFromRequest', 'openCodexAddModal', 'handleSubmitAccountNote']);
 const oauth = handlers('./useCodexAccountsOAuthController.ts', [
   'buildPendingOAuthNoteUpdate', 'handleSavePendingOAuthAccount', 'handlePendingOAuthEmailInputChange',
   'completeOauthSuccess', 'launchPastedAccount', 'selectSavedLogin', 'discardOauthForProxyChoice',
@@ -60,7 +61,7 @@ test('saving a typed address only sends fields entered for this draft, preservin
     pendingOAuthNoteFormRef: { current: form },
     pendingOAuthDraftOwnerRef: { current: '' }, pendingOAuthEmailRef: { current: email }, codexLoginEmailKey,
     setPendingOAuthFieldErrors: noop, setAccountNoteFieldErrors: noop, setAccountNoteError: noop,
-    parseMfaCredentialInput: (value: string) => value === 'bad!' ? null : { secret: value.toUpperCase() },
+    parseCodexLoginSecret,
     openPendingOAuthNoteModal: noop, t: (key: string) => key,
   });
   const save = oauth('handleSavePendingOAuthAccount', {
@@ -83,13 +84,52 @@ test('saving a typed address only sends fields entered for this draft, preservin
   await save();
   Object.assign(form, { note: '', accountPassword: 'fixture-only-', twoFactorSecret: 'jbswy3dpehpk3pxp' });
   await save();
-  form.twoFactorSecret = 'bad!';
-  await save();
+  for (const bad of ['bad!', '234567', 'ABCDEFGH', 'JBSWY3DPEHPK3PXPAB', 'JBSWY3DPEHPK3PXP===']) {
+    form.twoFactorSecret = bad;
+    await save();
+  }
   assert.deepEqual(sent, [
     { address: email },
     { address: email, note: 'local review' },
     { address: email, accountPassword: 'fixture-only-', twoFactorSecret: 'JBSWY3DPEHPK3PXP' },
   ]);
+});
+
+test('editing validates a replacement key before writing and leaves untouched legacy keys alone', async () => {
+  const noop = () => {};
+  const writes: Array<{ twoFactorSecret?: string; note: string }> = [];
+  const errors: string[] = [];
+  const form = { note: 'fixture', twoFactorSecret: '', accountPassword: '', phoneNumber: '', mailUrl: '' };
+  const editingSecretChanged = { current: true };
+  const save = base('handleSubmitAccountNote', {
+    activeAccountNoteMode: 'account', activeAccountNoteSaving: false, accountNoteReadStatus: 'ready',
+    activeAccountNoteForm: form, activeAccountUsesPersonalAccessToken: false, editingAccountNoteId: 'test',
+    editingSecretChanged, parseCodexLoginSecret, setSavingAccountNote: noop, setAccountNoteError: noop,
+    setAccountNoteFieldErrors: (value: { twoFactorSecret?: string }) => {
+      if (value.twoFactorSecret) errors.push(value.twoFactorSecret);
+    },
+    store: { updateAccountNote: (_id: string, update: typeof form) => writes.push(update) },
+    setMessage: noop, setEditingAccountNoteForm: noop, EMPTY_CODEX_ACCOUNT_NOTE_FORM: {},
+    setEditingAccountNoteId: noop, setPendingOAuthNoteModalOpen: noop, setAccountNoteCopiedKey: noop,
+    setAccountNoteMfaPickerOpen: noop, resetAccountNoteMailPreview: noop, t: (key: string) => key,
+  });
+  for (const bad of ['234567', 'ABCDEFGH', 'JBSWY3DPEHPK3PXPAB']) {
+    form.twoFactorSecret = bad;
+    await save();
+  }
+  assert.equal(writes.length, 0);
+  assert.deepEqual(errors, Array(3).fill('codex.accountNote.twoFactorSecretInvalid'));
+  editingSecretChanged.current = false;
+  await save();
+  assert.equal(writes[0].note, 'fixture');
+  assert.equal('twoFactorSecret' in writes[0], false);
+  editingSecretChanged.current = true;
+  form.twoFactorSecret = 'jbsw-y3dp ehpk 3pxp';
+  await save();
+  assert.equal(writes[1].twoFactorSecret, 'JBSWY3DPEHPK3PXP');
+  form.twoFactorSecret = '';
+  await save();
+  assert.equal(writes[2].twoFactorSecret, '');
 });
 
 test('a pending save can finish storage, but cannot change or close a replacement dialog', async () => {
