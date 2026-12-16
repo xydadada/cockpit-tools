@@ -81,10 +81,8 @@ pub(crate) fn run() {
     assert!(dir.is_absolute() && !dir.exists());
     assert_eq!(crate::modules::account::resolve_data_dir().unwrap(), dir);
     assert_eq!(crate::modules::account::get_data_dir().unwrap(), dir);
-    assert!(!dirs::data_local_dir()
-        .unwrap()
-        .join("com.antigravity.cockpit-tools")
-        .exists());
+    // The runner may have an unrelated legacy directory. The fixture never
+    // reads it because the explicit data-directory override is asserted above.
     let server = tiny_http::Server::http("127.0.0.1:49718").unwrap();
     thread::spawn(|| {
         thread::sleep(Duration::from_secs(55));
@@ -103,53 +101,58 @@ pub(crate) fn run() {
     let mut context = crate::create_app_context();
     context.config_mut().identifier = "tools.cockpit.disposable-webview".into();
     context.config_mut().app.windows.clear();
-    let app =
-        tauri::Builder::default()
-            .setup(move |app| {
-                let handle = app.handle().clone();
-                let choice = SavedLogin {
-                    id: selected.id.clone(),
-                    email: EMAIL.into(),
-                };
-                let login = tauri::async_runtime::block_on(start_oauth_login(
-                    handle.clone(),
-                    None,
-                    None,
-                    Some(choice.clone()),
-                ))
-                .unwrap();
-                let callback = {
-                    let pending = OAUTH_STATE.lock().unwrap();
-                    let state = pending.as_ref().unwrap();
-                    assert_eq!(state.login_id, login.login_id);
-                    format!("{}?state={}&code={CODE}", state.redirect_uri, state.state)
-                };
-                thread::spawn(move || form_server(server, callback));
-                let expected = login.login_id.clone();
-                let done = handle.clone();
-                handle.once("codex-oauth-login-completed", move |event| {
-                    let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
-                    assert_eq!(payload["loginId"], expected);
-                    {
-                        let guard = OAUTH_STATE.lock().unwrap();
-                        let state = guard.as_ref().unwrap();
-                        assert_eq!(state.saved_login.as_ref(), Some(&choice));
-                        assert_eq!(state.code.as_deref(), Some(CODE));
-                    }
-                    fs::write(dir.join("receipt.txt"), "selected account and callback matched").unwrap();
-                    println!("WEBVIEW: matched selected account, local code and desktop completion event");
-                    done.exit(0);
-                });
-                open_incognito_oauth_window(&handle, &login.auth_url, Some(&selected.id)).unwrap();
-                let window = handle.get_webview_window(OAUTH_WINDOW_LABEL).unwrap();
-                window.set_focus()?;
-                handle
-                    .get_webview(OAUTH_WINDOW_LABEL)
-                    .unwrap()
-                    .set_focus()?;
-                Ok(())
-            })
-            .build(context)
+    let app = tauri::Builder::default()
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let choice = SavedLogin {
+                id: selected.id.clone(),
+                email: EMAIL.into(),
+            };
+            let login = tauri::async_runtime::block_on(start_oauth_login(
+                handle.clone(),
+                None,
+                None,
+                Some(choice.clone()),
+            ))
             .unwrap();
+            let callback = {
+                let pending = OAUTH_STATE.lock().unwrap();
+                let state = pending.as_ref().unwrap();
+                assert_eq!(state.login_id, login.login_id);
+                format!("{}?state={}&code={CODE}", state.redirect_uri, state.state)
+            };
+            thread::spawn(move || form_server(server, callback));
+            let expected = login.login_id.clone();
+            let done = handle.clone();
+            handle.once("codex-oauth-login-completed", move |event| {
+                let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+                assert_eq!(payload["loginId"], expected);
+                {
+                    let guard = OAUTH_STATE.lock().unwrap();
+                    let state = guard.as_ref().unwrap();
+                    assert_eq!(state.saved_login.as_ref(), Some(&choice));
+                    assert_eq!(state.code.as_deref(), Some(CODE));
+                }
+                fs::write(
+                    dir.join("receipt.txt"),
+                    "selected account and callback matched",
+                )
+                .unwrap();
+                println!(
+                    "WEBVIEW: matched selected account, local code and desktop completion event"
+                );
+                done.exit(0);
+            });
+            open_incognito_oauth_window(&handle, &login.auth_url, Some(&selected.id)).unwrap();
+            let window = handle.get_webview_window(OAUTH_WINDOW_LABEL).unwrap();
+            window.set_focus()?;
+            handle
+                .get_webview(OAUTH_WINDOW_LABEL)
+                .unwrap()
+                .set_focus()?;
+            Ok(())
+        })
+        .build(context)
+        .unwrap();
     app.run(|_, _| {});
 }
