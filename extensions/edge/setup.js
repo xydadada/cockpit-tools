@@ -1,4 +1,5 @@
 "use strict";
+const nativeHost = "tools.cockpit.edge";
 const zh = /^zh/i.test(chrome.i18n.getUILanguage());
 document.documentElement.lang = zh ? "zh-CN" : "en";
 const tr = (cn, en) => zh ? cn : en;
@@ -39,15 +40,15 @@ async function checkWorker(current) {
   const reply = await probe(() => chrome.runtime.sendMessage({ action: "autofill_status" }));
   if (revision !== current) return;
   const manifest = chrome.runtime.getManifest();
-  const ready = reply?.version === manifest.version &&
+  const ready = reply?.version === manifest.version && reply.nativeHost === nativeHost &&
     reply?.script === chrome.runtime.getURL(manifest.background.service_worker);
   field.dataset.state = ready ? "on" : reply === timeout ? "timeout" : "error";
   field.textContent = ready ? tr("已就绪", "Ready") :
     reply === timeout ? tr("检查超时", "Timed out") : tr("未就绪", "Unavailable");
   el("workerHint").hidden = ready;
   el("workerHint").textContent = tr(
-    "自动填充组件未响应或版本已过期。重新加载扩展后，请从 Cockpit 重新打开登录页。",
-    "The autofill component is unavailable or out of date. Reload the extension, then reopen sign-in from Cockpit.",
+    "自动填充组件未响应，或与当前的 Cockpit 不匹配。请点「重新加载扩展」，再从 Cockpit 打开登录页。",
+    "The autofill component is unavailable or does not match this Cockpit installation. Reload the extension, then reopen sign-in from Cockpit.",
   );
   reload.disabled = false;
   reload.hidden = ready;
@@ -57,7 +58,7 @@ async function checkDesktop(current) {
   field.dataset.state = "pending";
   field.textContent = checking;
   el("repair").hidden = true;
-  const result = await probe(() => chrome.runtime.sendNativeMessage("tools.cockpit.edge", { action: "status" }));
+  const result = await probe(() => chrome.runtime.sendNativeMessage(nativeHost, { action: "status" }));
   if (revision !== current) return;
   const state = result === timeout ? "timeout" : result?.ok !== true ? "error" :
     result.protocol === 2 && typeof result.version === "string" && result.version.trim() ? "on" : "incompatible";

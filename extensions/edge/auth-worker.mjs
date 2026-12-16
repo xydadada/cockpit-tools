@@ -1,5 +1,6 @@
 import { createSelectionGuard } from "./selection.mjs";
 
+const nativeHost = "tools.cockpit.edge";
 const hosted = new URL("https://chatgpt.com/codex/desktop-auth");
 const auth = "https://auth.openai.com";
 const same = (a, b) => typeof a === "string" && typeof b === "string" &&
@@ -9,7 +10,7 @@ const safe = (url, origin) => url.protocol === "https:" && url.origin === origin
 // BEGIN NATIVE PORT
 // The host process owns one connection. No reusable token goes to a document.
 function openHost() {
-  const port = chrome.runtime.connectNative("tools.cockpit.edge");
+  const port = chrome.runtime.connectNative(nativeHost);
   let waiting, closed = false;
   function close() {
     if (closed) return;
@@ -184,6 +185,14 @@ async function handle(flow, sender, message) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  // Edge can retain an older worker when switching unpacked builds with the
+  // same ID and version. Report the host this module would actually open.
+  if (message?.action === "autofill_status") {
+    if (sender.id === chrome.runtime.id && sender.url === chrome.runtime.getURL("setup.html")) {
+      respond({ script: self.location.href, version: chrome.runtime.getManifest().version, nativeHost });
+    }
+    return false;
+  }
   const flow = active;
   if (!flow || sender.id !== chrome.runtime.id || sender.tab?.id !== flow.tabId ||
       sender.frameId !== 0 || !sender.documentId || sender.origin !== auth ||

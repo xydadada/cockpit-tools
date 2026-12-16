@@ -6,6 +6,8 @@ import vm from "node:vm";
 import { createSelectionGuard } from "../extensions/edge/selection.mjs";
 
 const script = (name: string) => readFileSync(new URL("../extensions/edge/" + name, import.meta.url), "utf8");
+const root = "chrome-extension://fixture/";
+const manifest = JSON.parse(script("manifest.json"));
 const auth = "https://auth.openai.com";
 const launch = "https://chatgpt.com/codex/desktop-auth?authorize_url=fixture";
 const email = "example+one@example.invalid";
@@ -58,7 +60,8 @@ function fixture(incognito = false) {
     };
   }
   const chrome = {
-    runtime: { id: sender.id, onMessage: event("message"), connectNative },
+    runtime: { id: sender.id, onMessage: event("message"), connectNative,
+      getURL: (file: string) => root + file, getManifest: () => manifest },
     webRequest: { onBeforeRequest: {
       addListener(run: Callback, filter: { types: string[]; urls: string[] }) {
         assert.equal(filter.types.join(), "main_frame");
@@ -73,6 +76,7 @@ function fixture(incognito = false) {
   };
   const now = () => state.now;
   vm.runInNewContext(script("auth-worker.mjs").replace(/^import .*;$/m, ""), {
+    self: { location: { href: root + manifest.background.service_worker } },
     chrome, crypto: webcrypto, URL, TextEncoder, Date: { now }, createSelectionGuard: () => createSelectionGuard(now),
     setTimeout: (fn: () => void, ms: number) => { state.timers.set(ms, fn); return ms; },
     clearTimeout: (ms: number) => state.timers.delete(ms),
@@ -97,6 +101,27 @@ function fixture(incognito = false) {
   const ack = (step: Step) => send({ action: "filled", step });
   return { state, sender, events, tab, win, values, start, send, watch, field, ack, paused };
 }
+
+test("only setup can check the loaded worker and its native host, without opening a login port", async () => {
+  const f = fixture();
+  const request = { action: "autofill_status" };
+  const options = { id: "fixture", url: root + "setup.html" };
+  const replies: unknown[] = [];
+  const receive = (reply: unknown) => replies.push(structuredClone(reply));
+  for (const invalid of [{ ...options, id: "other" }, f.sender, { ...options, url: options.url + "?other" }]) {
+    f.events.message(request, invalid, receive);
+  }
+  assert.deepEqual(replies, []);
+  f.events.message(request, options, receive);
+  assert.deepEqual(replies, [{
+    script: root + manifest.background.service_worker, version: manifest.version, nativeHost: "tools.cockpit.edge",
+  }]);
+  assert.equal(f.state.opened, 0);
+  await f.watch();
+  assert.equal(await f.send(request), null);
+  assert.equal((await f.field("email"))?.value, email);
+  assert.equal(f.state.opened, 1);
+});
 
 test("a direct visit, a subframe or a lookalike desktop link never opens a native port", async () => {
   const f = fixture();
@@ -264,7 +289,6 @@ test("a code delayed into the final seconds or a later time period is discarded"
 
 test("the content script has no page messaging, native, storage or submission interface", () => {
   const content = script("content.js");
-  const manifest = JSON.parse(script("manifest.json"));
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.content_scripts[0].world, "ISOLATED");
   assert.doesNotMatch(content, /postMessage|onMessage|connectNative|sendNativeMessage|\.storage\b|localStorage|sessionStorage/);
