@@ -36,7 +36,7 @@ save(src + "lib.rs", read(src + "lib.rs") +
 save(mod + "webview_fixture.rs", read(fixture + "fixture.rs"));
 save(mod + "webview_form.html", read(fixture + "form.html"));
 edit(mod + "codex_oauth.rs", [
-  ['mod callback;', 'mod callback;\npub(crate) mod webview_fixture;'],
+  ['mod callback;', 'mod callback;\n#[path = "webview_fixture.rs"]\npub(crate) mod webview_fixture;'],
   // Only substitute the destination after checking the selection and the
   // generated, hinted authorization URL. No external page can navigate.
   ['        "Codex OAuth",\n        parsed,', '        "Offline WebView2 test",\n        webview_fixture::local_page(parsed),'],
