@@ -46,7 +46,7 @@ foreach($entry in $meta.files.PSObject.Properties) {
 $isolated=Join-Path $env:RUNNER_TEMP ('ui-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $isolated
 $route=$env:PREVIEW_ROUTE
-if($route -notin 'recent','direct','setup'){throw 'Unexpected route'}
+if($route -notin 'recent','direct','setup','search','editor'){throw 'Unexpected route'}
 $mode=$env:PREVIEW_WINDOW
 if($mode -notin 'cockpit','edge','edge-private'){throw 'Unexpected test'}
 $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
@@ -128,7 +128,67 @@ function Confirm-AccountChoice {
   $at=[Array]::FindIndex([string[]]$labels,[Predicate[string]]{param($s) $s -match '^(Account for this sign-in|本次登录账号)$'})
   if($at -lt 0 -or $labels[$at+1] -notmatch '^(birch-ui@example\.invalid|bi\*{3}i@e\*{3}e\.invalid)( · #\d+)?$' -or
      $labels[$at+2] -notmatch '^(Change account|更换账号)$'){throw 'Unexpected account in OAuth dialog'}
-  Confirm-Checkpoint 'the OAuth dialog identifies the second distinct account beside Change account'
+  Confirm-Checkpoint 'the OAuth dialog shows the intended account beside Change account'
+}
+function Get-LoginOptions([int]$expected) {
+  for($n=0;$n -lt 12;$n++){
+    $list=Find-PreviewElement '选择一个账号登录|Choose an account to sign in' 'ControlType.List$' 1
+    if(!$list -and $n -in 1,4,8){
+      $field=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
+      $query=$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+      $wanted=if($expected -eq 2){$group}else{'birch-ui'}
+      if($query -cne $wanted){throw 'Search query was lost'}
+      Write-Host 'Diagnostic: query retained, restoring focus to the picker'
+      $field.SetFocus()
+      $value=$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+      $value.SetValue($wanted+' ')
+      $value.SetValue($wanted)
+      Start-Sleep -Milliseconds 120
+      continue
+    }
+    if($list) {
+      $options=@($list.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | Where-Object {
+        $_.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem -and $_.Current.Name.Contains($group)
+      })
+      if($options.Count -eq $expected) {return $options}
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  throw 'Unexpected number of account choices'
+}
+function Select-PreviewOption([object]$option){
+  # WebView2 may remove an option when UIA moves focus out of the picker.
+  # Use its normal keyboard interaction, targeted at this VM process only.
+  $hwnd=$proc.MainWindowHandle
+  $owner=$script:window.Current
+  if($owner.ProcessId -ne $proc.Id -or $owner.NativeWindowHandle -ne $hwnd.ToInt64() -or $proc.Path -ine $exe){throw 'Wrong owner'}
+  $info=$option.Current
+  if($info.ControlType -ne [Windows.Automation.ControlType]::ListItem -or !$info.IsEnabled -or !$info.Name.Contains($group)){throw 'Wrong option'}
+  $field=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
+  if($field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'birch-ui'){throw 'Unexpected search'}
+  if(!$field.Current.HasKeyboardFocus){$field.SetFocus(); Start-Sleep -Milliseconds 180}
+  $down=[PreviewKeyboard]::Press($hwnd,$proc.Id,40)
+  Write-Host "Diagnostic: combobox focus $($field.Current.HasKeyboardFocus), option offscreen $($info.IsOffscreen), Down delivered $down"
+  if($down){
+    Start-Sleep -Milliseconds 300
+    $current=@(Get-LoginOptions 1)
+    $highlight=$current[0].GetCurrentPropertyValue([Windows.Automation.SelectionItemPattern]::IsSelectedProperty)
+    if($highlight -is [bool] -and $highlight -and [PreviewKeyboard]::Press($hwnd,$proc.Id,13)){
+      Write-Host 'Diagnostic: confirmed highlighted single result by keyboard'
+      Start-Sleep -Milliseconds 600
+      return
+    }
+    $option=$current[0]
+  }
+  Write-Host 'Diagnostic: no keyboard selection, using the option invoke pattern'
+  $scroll=$null
+  if($option.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)){
+    $scroll.ScrollIntoView()
+    Start-Sleep -Milliseconds 400
+  }
+  $action=$option.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+  $action.Invoke()
+  Start-Sleep -Milliseconds 470
 }
 function Read-RecordSet {
   $files=@(Get-ChildItem -LiteralPath $details -Filter '*.json' -File)
@@ -214,7 +274,7 @@ function Test-PreviewSetup {
   Confirm-Checkpoint 'packaged UI acknowledged opening the extension folder and displayed the installation steps'
 }
 function Test-ExtensionConnection([string]$phase){
-  Confirm-PreviewRegistration
+  if($phase -ne 'missing'){Confirm-PreviewRegistration}
   $env:BUILD_FLAVOR='preview'
   # Exercise the existing status-only test with the nine packaged files in
   # place of the source extension. No extension settings or permissions changed.
@@ -224,10 +284,21 @@ function Test-ExtensionConnection([string]$phase){
   if(!$source.Contains($old)){throw 'Connection check changed'}
   $source=$source.Replace($old,"const extension = path.resolve(process.env.RUNNER_TEMP,'preview/resources/cockpit-edge');")
   $source=$source.Replace("'edge-receipts'","'edge-receipts-$phase'")
+  if($phase -eq 'missing'){
+    $start=$source.IndexOf("  if(receipt.connection!==")
+    $end=$source.IndexOf("  await send('Emulation.setDeviceMetricsOverride'")
+    if($start -le 0 -or $end -le $start){throw 'Unexpected setup diagnostic'}
+    $source=$source.Substring(0,$start)+"  if(receipt.connection!=='error'||!receipt.repairVisible||receipt.privateAccess!=='off')throw Error('Missing setup was not diagnosed');"+$source.Substring($end)
+  }
   Set-Content -LiteralPath $scriptFile -Value $source -Encoding utf8
   node $scriptFile
   if($LASTEXITCODE){throw 'No connection to the registered host'}
   $record=Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP "edge-receipts-$phase/edge-diagnostic.json") | ConvertFrom-Json
+  if($phase -eq 'missing'){
+    if(!$record.checked -or !$record.repairVisible -or $record.connection -cne 'error' -or $record.autofill -cne 'on' -or $record.privateAccess -cne 'off'){throw 'Missing host was not reported'}
+    Confirm-Checkpoint 'before configuration the extension reported disconnected and offered repair'
+    return
+  }
   if(!$record.checked -or $record.nativeProtocol -ne 2 -or $record.nativeVersion -cne $meta.version -or $record.connection -cne 'on' -or
     $record.autofill -cne 'on' -or $record.privateAccess -cne 'off' -or $record.repairVisible -or $record.reloadVisible){throw 'Unexpected diagnostic'}
   Confirm-Checkpoint "packaged extension connected using the registered preview host $phase"
@@ -237,8 +308,10 @@ $daily='HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\tools.cockpit.edge'
 if($route -eq 'setup'){
   if((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $daily)){throw 'Expected clean VM'}
   Confirm-Checkpoint 'no existing browser host registrations for Cockpit'
+  Test-ExtensionConnection 'missing'
 }
-foreach($part in 1){
+$launches=switch($route){'search'{2} 'editor'{3} default{1}}
+foreach($part in 1..$launches){
   $step="launch $part"
   $script:window=$null
   $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $isolated ('webview-'+$part)
@@ -298,48 +371,205 @@ foreach($part in 1){
       $null=Find-PreviewElement 'Preview test group'
       Confirm-Checkpoint 'created import group'
     }
-    if(Get-Process -Name msedge -ErrorAction SilentlyContinue){throw 'Expected a clean runner'}
-    $localCaption='^(在 Cockpit 中登录|Sign in with Cockpit)$'
-    $openCaption='^(在浏览器中打开|Open in Browser)$'
-    $windowLabel='授权窗口|Sign-in window'
-    if($route -eq 'recent'){
-      $step='save without launching'
-      Invoke-PreviewElement (Find-PreviewElement 'Import 2 pending accounts|导入 2 个待授权账号' 'Button')
-      $accountLabel='Recently saved accounts|刚保存的账号'
-      $null=Find-PreviewElement $accountLabel 'ComboBox'
-      if((Get-LaunchButton $localCaption).Current.IsEnabled){throw 'No implicit choice permitted'}
-      Confirm-Checkpoint 'two recently saved accounts require a deliberate choice before launching'
-    } else {
-      $accountLabel='保存后授权哪个账号|Account to authorize after saving'
-      if(Find-PreviewElement $windowLabel 'ComboBox' 1){throw 'Unexpected default account'}
-      Confirm-Checkpoint 'multi-account import defaults to save without opening a window'
+    if($route -in 'recent','direct'){
+      if(Get-Process -Name msedge -ErrorAction SilentlyContinue){throw 'Expected a clean runner'}
+      $localCaption='^(在 Cockpit 中登录|Sign in with Cockpit)$'
+      $openCaption='^(在浏览器中打开|Open in Browser)$'
+      $windowLabel='授权窗口|Sign-in window'
+      if($route -eq 'recent'){
+        $step='save without launching'
+        Invoke-PreviewElement (Find-PreviewElement 'Import 2 pending accounts|导入 2 个待授权账号' 'Button')
+        $accountLabel='Recently saved accounts|刚保存的账号'
+        $null=Find-PreviewElement $accountLabel 'ComboBox'
+        if((Get-LaunchButton $localCaption).Current.IsEnabled){throw 'No implicit choice permitted'}
+        Confirm-Checkpoint 'two recently saved accounts require a deliberate choice before launching'
+      } else {
+        $accountLabel='保存后授权哪个账号|Account to authorize after saving'
+        if(Find-PreviewElement $windowLabel 'ComboBox' 1){throw 'Unexpected default account'}
+        Confirm-Checkpoint 'multi-account import defaults to save without opening a window'
+      }
+      $step='pick the second distinct account'
+      Move-PreviewChoice $accountLabel 2
+      $null=Find-PreviewElement $windowLabel 'ComboBox'
+      $directCaption='^(保存 2 个账号并授权第 3 行|Save 2 accounts and authorize line 3)$'
+      if($route -eq 'direct'){$null=Find-PreviewElement $directCaption 'Button'}
+      elseif(!(Get-LaunchButton $localCaption).Current.IsEnabled){throw 'No chosen account'}
+      Confirm-Checkpoint 'chose the second distinct account after a blank line'
+      $step="select the window for $route $mode"
+      $moves=@{'cockpit'=0;'edge'=1;'edge-private'=2}
+      Move-PreviewChoice $windowLabel $moves[$mode]
+      $caption=if($route -eq 'direct'){$directCaption}elseif($mode -eq 'cockpit'){$localCaption}else{$openCaption}
+      $launch=Get-LaunchButton $caption
+      if(!$launch.Current.IsEnabled){throw 'Launch disabled'}
+      if(Get-Process -Name msedge -ErrorAction SilentlyContinue){throw 'Unrequested Edge launch'}
+      $owned=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$proc.Id)
+      if(@([Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$owned) | Where-Object {$_.Current.Name -ceq 'Codex OAuth'}).Count){throw 'Unrequested local launch'}
+      Confirm-Checkpoint 'no sign-in window before explicit confirmation'
+      $step="confirm $route $mode"
+      Invoke-PreviewElement $launch
+      $step='check dialog identity'
+      Confirm-AccountChoice
+      $step='check saved records'
+      $null=Read-RecordSet
+      Confirm-Checkpoint 'two encrypted records with SQLite index'
+      $step="check $route window $mode"
+      Confirm-Window $mode
+      continue
     }
-    $step='pick the second distinct account'
-    Move-PreviewChoice $accountLabel 2
-    $null=Find-PreviewElement $windowLabel 'ComboBox'
-    $directCaption='^(保存 2 个账号并授权第 3 行|Save 2 accounts and authorize line 3)$'
-    if($route -eq 'direct'){$null=Find-PreviewElement $directCaption 'Button'}
-    elseif(!(Get-LaunchButton $localCaption).Current.IsEnabled){throw 'No chosen account'}
-    Confirm-Checkpoint 'chose the second distinct account after a blank line'
-    $step="select the window for $route $mode"
-    $moves=@{'cockpit'=0;'edge'=1;'edge-private'=2}
-    Move-PreviewChoice $windowLabel $moves[$mode]
-    $caption=if($route -eq 'direct'){$directCaption}elseif($mode -eq 'cockpit'){$localCaption}else{$openCaption}
-    $launch=Get-LaunchButton $caption
-    if(!$launch.Current.IsEnabled){throw 'Launch disabled'}
-    if(Get-Process -Name msedge -ErrorAction SilentlyContinue){throw 'Unrequested Edge launch'}
-    $owned=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$proc.Id)
-    if(@([Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$owned) | Where-Object {$_.Current.Name -ceq 'Codex OAuth'}).Count){throw 'Unrequested local launch'}
-    Confirm-Checkpoint 'no sign-in window before explicit confirmation'
-    $step="confirm $route $mode"
-    Invoke-PreviewElement $launch
-    $step='check dialog identity'
-    Confirm-AccountChoice
-    $step='check saved records'
-    $null=Read-RecordSet
-    Confirm-Checkpoint 'two encrypted records with SQLite index'
-    $step="check $route window $mode"
-    Confirm-Window $mode
+    $step="save two $part"
+    Invoke-PreviewElement (Find-PreviewElement 'Import 2 pending accounts|导入 2 个待授权账号' 'Button')
+    $null=Find-PreviewElement 'Recently saved accounts|刚保存|最近保存|本次保存|选择一个账号登录|Choose an account to sign in'
+    $step="verify encrypted records $part"
+    $records=Read-RecordSet
+    if($part -eq 1){$original=$records}
+    elseif($original -cne $records){throw 'Record IDs changed'}
+    Confirm-Checkpoint "two encrypted records with stable IDs and SQLite index $part"
+    if($route -eq 'editor' -and $part -eq 1){continue}
+    if($route -in 'editor','search'){
+      $step='account picker'
+      Invoke-PreviewElement (Find-PreviewElement '^OAuth (Authorization|授权)$' 'Button')
+      $null=Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button'
+      Start-Sleep -Milliseconds 900
+      $search=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
+      $step='group search'
+      Set-PreviewInput $search $group
+      $groupItems=@(Get-LoginOptions 2)
+      Confirm-Checkpoint 'group search returned both imported records'
+      $step='email search'
+      $search=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
+      Set-PreviewInput $search 'birch-ui'
+      $single=@(Get-LoginOptions 1)
+      Confirm-Checkpoint 'email search narrowed the group to one result'
+      $step='select the single result'
+      for($selectTry=0;$selectTry -lt 4;$selectTry++){
+        if($selectTry){
+          $field=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
+          Set-PreviewInput $field "birch-ui$(' '*$selectTry)"
+          $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('birch-ui')
+          Start-Sleep -Milliseconds 130
+          $single=@(Get-LoginOptions 1)
+        }
+        try {
+          Select-PreviewOption $single[0]
+        } catch [Windows.Automation.ElementNotAvailableException] {
+          Write-Host 'Diagnostic: stale option during selection'
+        } catch [System.Management.Automation.MethodInvocationException] {
+          if($_.Exception.InnerException -isnot [Windows.Automation.ElementNotAvailableException]){throw}
+          Write-Host 'Diagnostic: stale option during invocation'
+        }
+        if(Find-PreviewElement 'Change account|更换账号' 'Button' 1){break}
+        Start-Sleep -Milliseconds 500
+        if(Find-PreviewElement 'Change account|更换账号' 'Button' 1){break}
+      }
+      $null=Find-PreviewElement 'Change account|更换账号' 'Button'
+      Confirm-AccountChoice
+      Confirm-Checkpoint "selected a saved account on launch $part"
+      if($route -eq 'editor'){
+        $step='edit selected record'
+        Invoke-PreviewElement (Find-PreviewElement '^(Edit login details|编辑登录信息)$' 'Button')
+        $note=Find-PreviewElement '其他备注|Other notes|Other Notes|Other note' 'Edit|Document'
+        $marker='Preview note saved on second launch'
+        if($part -eq 2){
+          Set-PreviewInput $note $marker
+          Invoke-PreviewElement (Find-PreviewElement '^(Save|保存)$' 'Button')
+          Start-Sleep -Milliseconds 500
+          if(Find-PreviewElement '其他备注|Other notes|Other note' 'Edit|Document' 1){throw 'Editor did not close'}
+          Confirm-Checkpoint 'saved a note without editing credentials'
+        }else{
+          if($note.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $marker){throw 'Note did not persist'}
+          Invoke-PreviewElement (Find-PreviewElement '^(Cancel|取消)$' 'Button')
+          Confirm-Checkpoint 'saved note survived another process restart and duplicate import'
+        }
+        $step='test vector'
+        $toggle=Find-PreviewElement '^(Current code|当前验证码)$' 'Button'
+        if(Find-PreviewElement '^\d{6}$' 'Text' 1) {throw 'Unexpected revealed code'}
+        Confirm-Checkpoint "code hidden before explicit reveal $part"
+        Invoke-PreviewElement $toggle
+        $verified=@{}
+        $sawHidden=$false
+        $startedPeriod=$null
+        $sawNext=$false
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        while($watch.Elapsed.TotalSeconds -lt 66){
+          $seconds=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          $period=[math]::Floor($seconds/30)
+          if($part -eq 2 -and $null -ne $startedPeriod -and $period -eq $startedPeriod -and $seconds%30 -in 28,29) {
+            $visible=Find-PreviewElement '^\d{6}$' 'Text' 1
+            if([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -eq $seconds){
+              if($visible){throw 'Old code was visible near expiry'}
+              # Chromium may omit the aria-hidden placeholder.
+              if(Find-PreviewElement '^(Current code|当前验证码)$' 'Button' 1){$sawHidden=$true}
+            }
+          }
+          if(($seconds%30) -in (1..25)){
+            $key=[Text.Encoding]::ASCII.GetBytes('12345678901234567890')
+            $hmac=[Security.Cryptography.HMACSHA1]::new($key)
+            $raw=[BitConverter]::GetBytes([long][math]::Floor($seconds/30))
+            [Array]::Reverse($raw)
+            $hashBytes=$hmac.ComputeHash($raw)
+            $hmac.Dispose()
+            $offset=$hashBytes[19] -band 15
+            $bytes=[byte[]]$hashBytes[$offset..($offset+3)]
+            [Array]::Reverse($bytes)
+            $expected=(([BitConverter]::ToUInt32($bytes,0) -band 0x7fffffff)%1000000).ToString('D6')
+            $shown=Find-PreviewElement ('^'+$expected+'$') 'Text' 1
+            $timer=Find-PreviewElement ('^'+(30-$seconds%30)+'(s| 秒|秒)$') 'Text' 1
+            if($shown -and $timer){
+              if($null -eq $startedPeriod){$startedPeriod=$period}
+              $verified[$seconds]=$true
+              if($period -gt $startedPeriod -and $sawHidden){$sawNext=$true}
+            }
+            if($verified.Count -ge 2 -and ($part -eq 3 -or $sawNext)){break}
+          }
+          Start-Sleep -Milliseconds 220
+        }
+        if($verified.Count -lt 2){throw 'Expected independent code and timer'}
+        Confirm-Checkpoint "independent public vector and countdown matched on two ticks $part"
+        if($part -eq 2) {
+          if(!$sawHidden -or !$sawNext){throw 'Incomplete rollover'}
+          Confirm-Checkpoint 'old value not displayed near expiry and next period matched independently'
+        }
+        $step='switch account'
+        Invoke-PreviewElement (Find-PreviewElement 'Change account|更换账号' 'Button')
+        $null=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
+        if(Find-PreviewElement '^\d{6}$' 'Text' 1) {throw 'Stale code'}
+        Confirm-Checkpoint 'switching accounts cleared the displayed code'
+        continue
+      }
+      $step='browser settings'
+      $null=Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button'
+      if($part -eq 1){
+        Invoke-PreviewElement (Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button')
+        $radio=Find-PreviewElement '^Microsoft Edge$' 'RadioButton'
+        Invoke-PreviewElement $radio
+        $remember=Find-PreviewElement '^(记住此账号的选择|Remember for this account)$' 'CheckBox'
+        if($remember.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') {Invoke-PreviewElement $remember}
+        if($remember.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On'){throw 'Preference was not checked'}
+        $step='close chooser and wait for preference write'
+        Invoke-PreviewElement (Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button')
+        Start-Sleep -Milliseconds 1000
+        if(Find-PreviewElement '^Microsoft Edge$' 'RadioButton' 1){throw 'Chooser did not close'}
+        Confirm-Checkpoint 'selected installed Microsoft Edge and saved this account preference'
+      }
+      $step='check three enabled window choices'
+      foreach($caption in '^(用 Microsoft Edge 打开|Open in Microsoft Edge)$','^Microsoft Edge InPrivate$','^(在 Cockpit 中登录|Sign in with Cockpit)$'){
+        $control=Find-PreviewElement $caption 'Button'
+        if(!$control.Current.IsEnabled){throw 'Disabled mode'}
+      }
+      Confirm-Checkpoint "all three launch controls enabled for the selected record $part"
+      if($part -eq 2){
+        Confirm-Checkpoint 'remembered Microsoft Edge on a new webview after process restart'
+        $step="open requested offline window $mode"
+        if($mode -ne 'cockpit' -and (Get-Process -Name msedge -ErrorAction SilentlyContinue)){throw 'Edge already running'}
+        $label=switch($mode){
+          'cockpit'{'^(在 Cockpit 中登录|Sign in with Cockpit)$'}
+          'edge'{'^(用 Microsoft Edge 打开|Open in Microsoft Edge)$'}
+          'edge-private'{'^Microsoft Edge InPrivate$'}
+        }
+        Invoke-PreviewElement (Get-LaunchButton $label)
+        Confirm-Window $mode
+      }
+    }
   } catch {
     Write-Host "Failure at $step type $($_.Exception.GetType().Name) inner $($_.Exception.InnerException?.GetType().Name) line $($_.InvocationInfo.ScriptLineNumber)"
     if($script:window) {
@@ -364,4 +594,6 @@ if($route -eq 'setup'){
   if(Test-Path -LiteralPath $details){if(@(Get-ChildItem -LiteralPath $details -Filter '*.json').Count){throw 'Not an empty preview'}}
   Confirm-Checkpoint 'no accounts imported during setup and no InPrivate permission granted'
 }
+$expectedChecks=@{editor=28;search=21;direct=10;recent=10;setup=10}
+if($checks -ne $expectedChecks[$route]){throw 'A required step was skipped'}
 "Complete: $checks checks. Only synthetic records, no external sign-in or token exchange."
