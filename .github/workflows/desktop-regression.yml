@@ -80,7 +80,41 @@ jobs:
           & $tool.FullName -nologo -manifest $manifest "-outputresource:$binary;#1"
           if ($LASTEXITCODE) { throw 'Cannot embed the test manifest' }
           "TEST_BINARY=$binary" >> $env:GITHUB_ENV
+      - name: Repeat the five divergent checks in three clean directories
+        shell: pwsh
+        run: |
+          $cases = @(
+            'modules::codex_native_api::workbuddy_delegate_runtime::antigravity_tests::acp_refresh_finishes_pending_rpc_then_reloads_only_the_bound_session'
+            'modules::codex_native_api::workbuddy_delegate_runtime::antigravity_tests::pool_recovery::acp_pool_holds_split_quota_notice_and_streams_only_the_replacement_reply'
+            'modules::codex_native_api::workbuddy_delegate_runtime::antigravity_tests::protocol_tests::acp_chat_and_forced_images_use_the_selected_source_and_return_native_items'
+            'modules::codex_native_api::workbuddy_delegate_runtime::antigravity_tests::protocol_tests::acp_tool_follow_up_forwards_new_attachments_in_the_prompt'
+            'modules::codex_native_api::workbuddy_delegate_runtime::antigravity_tests::thread_history::acp_directory_returns_only_the_requested_namespaced_call_to_codex'
+          )
+          $failures = 0
+          foreach ($iteration in 1,2,3) {
+            foreach ($key in 'COCKPIT_TOOLS_DATA_DIR','COCKPIT_TOOLS_TEST_DATA_DIR','COCKPIT_TEST_DATA_DIR','CODEX_HOME') {
+              $dir = Join-Path $env:RUNNER_TEMP "iteration-$iteration/$key"
+              New-Item -ItemType Directory -Path $dir | Out-Null
+              Set-Item -Path "env:$key" -Value $dir
+            }
+            $output = Join-Path $env:RUNNER_TEMP "repeat-$iteration.txt"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            & $env:TEST_BINARY --exact @cases --test-threads=1 --color never > $output 2>&1
+            $result = $LASTEXITCODE
+            $rows = @(Get-Content $output)
+            $names = @($rows -cmatch '^test [a-zA-Z0-9_:]+ \.\.\. (ok|FAILED)$')
+            if ($names.Count -ne 5) { throw 'Incomplete focused run' }
+            foreach ($case in $cases) {
+              $verdict = @($names | Where-Object { $_.StartsWith("test $case ... ") })
+              if ($verdict.Count -ne 1) {throw 'A required check was skipped'}
+              "Iteration $iteration $($verdict[0])"
+            }
+            "Elapsed milliseconds $iteration $($timer.ElapsedMilliseconds)"
+            if ($result) { $failures++ }
+          }
+          if ($failures) { throw "Divergent tests failed in $failures iterations" }
       - name: Run without name filters and report only test names and verdicts
+        if: always() && !cancelled() && env.TEST_BINARY != ''
         shell: pwsh
         run: |
           foreach ($key in 'COCKPIT_TOOLS_DATA_DIR','COCKPIT_TOOLS_TEST_DATA_DIR','COCKPIT_TEST_DATA_DIR','CODEX_HOME') {
