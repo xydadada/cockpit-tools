@@ -46,7 +46,7 @@ foreach($entry in $meta.files.PSObject.Properties) {
 $isolated=Join-Path $env:RUNNER_TEMP ('ui-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $isolated
 $route=$env:PREVIEW_ROUTE
-if($route -notin 'recent','direct'){throw 'Unexpected route'}
+if($route -notin 'recent','direct','setup'){throw 'Unexpected route'}
 $mode=$env:PREVIEW_WINDOW
 if($mode -notin 'cockpit','edge','edge-private'){throw 'Unexpected test'}
 $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
@@ -177,6 +177,67 @@ function Confirm-Window([string]$kind) {
   }
   throw 'No matching child browser'
 }
+function Confirm-PreviewRegistration {
+  $target=(Get-Item -LiteralPath $registration -ErrorAction Stop).GetValue('')
+  if($target -notlike '*\Cockpit Tools Preview\EdgeHost\tools.cockpit.preview.json'){throw 'Unexpected manifest location'}
+  $native=Get-Content -LiteralPath $target -Raw | ConvertFrom-Json
+  if($native.name -cne 'tools.cockpit.preview' -or $native.path -ine $exe -or $native.type -cne 'stdio' -or
+     $native.allowed_origins.Count -ne 1 -or $native.allowed_origins[0] -cne 'chrome-extension://dmmiammlogakijjligamlkondmoipiab/'){throw 'Unexpected registration'}
+  if(Test-Path -LiteralPath $daily){throw 'Wrong registration'}
+  if((Get-FileHash -LiteralPath $native.path).Hash -cne $hash){throw 'Binary changed'}
+}
+function Test-PreviewSetup {
+  $script:step='open setup disclosure'
+  Invoke-PreviewElement (Find-PreviewElement '^(配置 Edge 扩展|Set up Edge)$' 'Button|Group')
+  $button=Find-PreviewElement '^(一键配置并打开 Edge|Configure and open Edge)$' 'Button'
+  if(!$button.Current.IsEnabled -or (Get-Process -Name msedge -ErrorAction SilentlyContinue)){throw 'Unexpected initial setup state'}
+  Confirm-Checkpoint 'Edge setup offered before importing any accounts'
+  $script:step='configure from the packaged UI'
+  Invoke-PreviewElement $button
+  for($i=0;$i -lt 40 -and !(Test-Path -LiteralPath $registration);$i++){Start-Sleep -Milliseconds 150}
+  Confirm-PreviewRegistration
+  Confirm-Checkpoint 'one click registered only the preview executable for the packaged extension'
+  $script:step='check extension management page'
+  for($i=0;$i -lt 60;$i++){
+    $children=@(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' AND ParentProcessId=$($proc.Id)" | Where-Object { $_.ExecutablePath -ieq $edge })
+    if($children.Count -eq 1){
+      if($children[0].CommandLine -notmatch '(?:\s|")edge://extensions/?(?:"|\s|$)' -or $children[0].CommandLine -match 'https?://'){throw 'Unexpected setup target'}
+      $browser=Get-Process -Id $children[0].ProcessId -ErrorAction Stop
+      if($browser.MainWindowHandle -ne [IntPtr]::Zero -and $browser.Path -ieq $edge){break}
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  if($i -ge 60){throw 'No setup window'}
+  Confirm-Checkpoint 'preview launched Edge with the fixed extensions page'
+  $script:step='check setup instructions'
+  $null=Find-PreviewElement '在 Edge 扩展页启用开发人员模式|On the Edge extensions page, enable Developer mode' '' 50
+  Confirm-Checkpoint 'packaged UI acknowledged opening the extension folder and displayed the installation steps'
+}
+function Test-ExtensionConnection([string]$phase){
+  Confirm-PreviewRegistration
+  $env:BUILD_FLAVOR='preview'
+  # Exercise the existing status-only test with the nine packaged files in
+  # place of the source extension. No extension settings or permissions changed.
+  $scriptFile=Join-Path $env:RUNNER_TEMP 'packaged-status.cjs'
+  $source=Get-Content -Raw -LiteralPath '.github/ci/password-manager-edge.cjs'
+  $old="const extension = path.resolve('extensions/edge');"
+  if(!$source.Contains($old)){throw 'Connection check changed'}
+  $source=$source.Replace($old,"const extension = path.resolve(process.env.RUNNER_TEMP,'preview/resources/cockpit-edge');")
+  $source=$source.Replace("'edge-receipts'","'edge-receipts-$phase'")
+  Set-Content -LiteralPath $scriptFile -Value $source -Encoding utf8
+  node $scriptFile
+  if($LASTEXITCODE){throw 'No connection to the registered host'}
+  $record=Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP "edge-receipts-$phase/edge-diagnostic.json") | ConvertFrom-Json
+  if(!$record.checked -or $record.nativeProtocol -ne 2 -or $record.nativeVersion -cne $meta.version -or $record.connection -cne 'on' -or
+    $record.autofill -cne 'on' -or $record.privateAccess -cne 'off' -or $record.repairVisible -or $record.reloadVisible){throw 'Unexpected diagnostic'}
+  Confirm-Checkpoint "packaged extension connected using the registered preview host $phase"
+}
+$registration='HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\tools.cockpit.preview'
+$daily='HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\tools.cockpit.edge'
+if($route -eq 'setup'){
+  if((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $daily)){throw 'Expected clean VM'}
+  Confirm-Checkpoint 'no existing browser host registrations for Cockpit'
+}
 foreach($part in 1){
   $step="launch $part"
   $script:window=$null
@@ -206,6 +267,12 @@ foreach($part in 1){
     }
     Invoke-PreviewElement (Find-PreviewElement '^(Paste accounts|粘贴账号)$' 'Button')
     Confirm-Checkpoint "opened packaged Codex and paste dialog $part"
+    if($route -eq 'setup'){
+      Test-PreviewSetup
+      $step='verify connection with app running'
+      Test-ExtensionConnection 'running'
+      continue
+    }
     $step="locate input $part"
     $box=Find-PreviewElement '(Paste one account|email----|每行|邮箱----|固定.*密钥)' 'Edit|Document'
     if($part -eq 1) {
@@ -290,5 +357,11 @@ foreach($part in 1){
     if(!$proc.HasExited -and $proc.Path -ieq $exe){$proc.Kill();$null=$proc.WaitForExit(7000)}
     Start-Sleep -Seconds 2
   }
+}
+if($route -eq 'setup'){
+  if(!$proc.HasExited){throw 'Preview did not stop'}
+  Test-ExtensionConnection 'closed'
+  if(Test-Path -LiteralPath $details){if(@(Get-ChildItem -LiteralPath $details -Filter '*.json').Count){throw 'Not an empty preview'}}
+  Confirm-Checkpoint 'no accounts imported during setup and no InPrivate permission granted'
 }
 "Complete: $checks checks. Only synthetic records, no external sign-in or token exchange."
