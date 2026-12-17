@@ -37,7 +37,8 @@ $package=Join-Path $env:RUNNER_TEMP 'preview'
 $exe=Join-Path $package 'cockpit-tools.exe'
 $meta=Get-Content -Raw -LiteralPath (Join-Path $package 'preview.json') | ConvertFrom-Json
 $hash=(Get-FileHash -LiteralPath $exe).Hash
-if ($meta.source -cne '19f0b21d968689adf5c3bfdc7d10bb2e56a682c7' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $hash -ine '126c320b89d8996609fb5529e49cb200f174a7c18e5c683dfc3d7e7af3f984e8') { throw 'Bad preview' }
+if ($meta.source -cne '19f0b21d968689adf5c3bfdc7d10bb2e56a682c7' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $meta.buildRevision -cne $env:GITHUB_SHA -or
+    !$meta.testOnly -or !$meta.unsigned -or $env:PREVIEW_SHA256 -notmatch '^[0-9a-f]{64}$' -or $hash -ine $env:PREVIEW_SHA256) { throw 'Bad preview' }
 if ($meta.files.PSObject.Properties.Name.Count -ne 36) { throw 'Incomplete package' }
 foreach($entry in $meta.files.PSObject.Properties) {
   if((Get-FileHash -LiteralPath (Join-Path $package $entry.Name)).Hash -ine $entry.Value) {throw 'Bad package file'}

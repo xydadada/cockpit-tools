@@ -12,6 +12,7 @@ const cfg = JSON.parse(read('src-tauri/tauri.conf.json'));
 const name = 'Cockpit Tools Preview';
 const identifier = 'com.jlcodes.cockpit-tools.local-preview';
 const env = process.env;
+let source = env.GITHUB_SHA;
 assert(['check', 'prepare', 'package'].includes(mode));
 assert.equal(cfg.version, JSON.parse(read('package.json')).version);
 assert.equal(cfg.identifier, 'com.jlcodes.cockpit-tools');
@@ -19,7 +20,23 @@ if (mode !== 'check') {
   assert.equal(env.GITHUB_ACTIONS, 'true');
   assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(env.GITHUB_REPOSITORY, 'xydadada/cockpit-tools');
-  assert.equal(env.GITHUB_REF, 'refs/heads/codex/password-manager-windows-ci');
+  if (env.GITHUB_REF === 'refs/heads/codex/preview-ui-19f0') {
+    // The preview UI suite uses a fixed product revision. Only its CI files may differ.
+    source = '19f0b21d968689adf5c3bfdc7d10bb2e56a682c7';
+    const git = (...args) => require('node:child_process').execFileSync('git', args, {cwd:root,encoding:'utf8'}).trim();
+    assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA);
+    assert.equal(git('merge-base', source, 'HEAD'), source);
+    const files = git('diff','--no-renames','--name-only',source,'HEAD').split(/\r?\n/);
+    assert.deepEqual(files.sort(), [
+      '.github/ci/packaged-preview.ps1',
+      '.github/ci/password-manager-preview.cjs',
+      '.github/workflows/packaged-preview.yml',
+    ]);
+    if (mode === 'prepare') assert.equal(git('status','--porcelain','--untracked-files=no'), '');
+    console.log('Verified product tree', source, 'CI revision', env.GITHUB_SHA);
+  } else {
+    assert.equal(env.GITHUB_REF, 'refs/heads/codex/password-manager-windows-ci');
+  }
   assert.equal(env.GITHUB_EVENT_NAME, 'push');
   assert.equal(path.resolve(env.GITHUB_WORKSPACE), root);
   assert.match(env.GITHUB_SHA, /^[a-f0-9]{40}$/);
@@ -103,9 +120,9 @@ assert(read('extensions/edge/setup.js').includes('tools.cockpit.preview'));
 assert(read('extensions/edge/auth-worker.mjs').includes('tools.cockpit.preview'));
 const record = {
   name, version: cfg.version, identifier, unsigned: true,
-  source: env.GITHUB_SHA, files, testOnly: true,
+  source, buildRevision: env.GITHUB_SHA, files, testOnly: true,
   upstream: 'https://github.com/jlcodes99/cockpit-tools',
-  sourceUrl: 'https://github.com/' + env.GITHUB_REPOSITORY + '/tree/' + env.GITHUB_SHA,
+  sourceUrl: 'https://github.com/' + env.GITHUB_REPOSITORY + '/tree/' + source,
   license: 'CC-BY-NC-SA-4.0', licenseUrl: 'https://creativecommons.org/licenses/by-nc-sa/4.0/',
   changes: 'Test build with account management, sign-in helpers and isolated preview paths. No updater.',
 };
