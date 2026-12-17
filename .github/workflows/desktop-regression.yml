@@ -1,4 +1,4 @@
-name: Windows desktop regression comparison
+name: Windows desktop comparison with file-loaded ACP fixture
 on:
   push:
     branches: [codex/check-desktop-19f0]
@@ -30,6 +30,30 @@ jobs:
         with:
           ref: ${{ matrix.revision }}
           persist-credentials: false
+      - name: Reproduce the Windows argument limit and load the same Node fixture by filename
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -cne $env:REVISION) { throw 'Unexpected runner or checkout' }
+          $dir = 'src-tauri/src/modules/codex_native_api'
+          $rs = "$dir/workbuddy_delegate_runtime.rs"
+          $js = "$dir/antigravity_acp_fixture.cjs"
+          if ((git hash-object -- $rs) -cne 'd34375f0fddd7c499f2e05c3aa9924204d27debb' -or
+              (git hash-object -- $js) -cne 'f89b8fe2853a3bf3c321cf4dafb5e29d679debce') { throw 'Unexpected fixture inputs' }
+          $file = (Resolve-Path -LiteralPath $js).Path
+          $size = [IO.File]::ReadAllText($file).Length
+          if ($size -ne 34107) { throw 'Fixture changed' }
+          node -e "const s=require('node:child_process').spawnSync;const probe=a=>s(process.execPath,['-e',a],{stdio:'ignore'});if(probe('void 0').status!==0||probe(' '.repeat($size)).error?.code!=='ENAMETOOLONG')process.exit(1)"
+          if ($LASTEXITCODE) { throw 'Length issue not reproduced' }
+          # Preserve the original -e invocation and argv. Only the two fixture
+          # launch sites in cfg(test) change, never the script or assertions.
+          $source = [IO.File]::ReadAllText((Resolve-Path $rs))
+          $inline = 'include_str!("antigravity_acp_fixture.cjs")'
+          if ([regex]::Matches($source,[regex]::Escape($inline)).Count -ne 2) { throw 'Fixture call sites changed' }
+          $require = 'require(' + (ConvertTo-Json $file -Compress) + ')'
+          $literal = 'r#"' + $require + '"#'
+          [IO.File]::WriteAllText((Resolve-Path $rs),$source.Replace($inline,$literal))
+          if ((git diff --name-only) -cne $rs -or (git hash-object -- $js) -cne 'f89b8fe2853a3bf3c321cf4dafb5e29d679debce') { throw 'Unexpected change' }
+          "Reproduced ENAMETOOLONG with $size characters. Two test call sites now reference the unchanged fixture by file."
       - name: Build the pinned desktop tests and enable Windows common controls
         shell: pwsh
         run: |
@@ -70,6 +94,12 @@ jobs:
           $rows = @(Get-Content $output)
           $names = @($rows -cmatch '^test [a-zA-Z0-9_:]+ \.\.\. (ok|FAILED|ignored)\b')
           $names | ForEach-Object { ($_ -split ',')[0] }
+          # Report source locations only. Never print unfiltered test output.
+          foreach ($line in $rows) {
+            if ($line -cmatch 'panicked at (?:.*[/\\])?([A-Za-z0-9_]+\.rs):([0-9]+):([0-9]+)') {
+              "Failure location $($Matches[1]) line $($Matches[2]) column $($Matches[3])"
+            }
+          }
           $summary = @($rows -cmatch '^test result: (ok|FAILED)\. \d+ passed; \d+ failed; \d+ ignored; \d+ measured; 0 filtered out;')
           if ($summary.Count -ne 1 -or $names.Count -lt 1100) { throw 'Desktop suite was interrupted, truncated or filtered' }
           $summary[0]
