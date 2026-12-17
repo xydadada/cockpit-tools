@@ -20,7 +20,7 @@ if (mode !== 'check') {
   assert.equal(env.GITHUB_ACTIONS, 'true');
   assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(env.GITHUB_REPOSITORY, 'xydadada/cockpit-tools');
-  if (env.GITHUB_REF === 'refs/heads/codex/preview-ui-19f0') {
+  if (env.GITHUB_REF === 'refs/heads/codex/preview-flow-19f0') {
     // The preview UI suite uses a fixed product revision. Only its CI files may differ.
     source = '19f0b21d968689adf5c3bfdc7d10bb2e56a682c7';
     const git = (...args) => require('node:child_process').execFileSync('git', args, {cwd:root,encoding:'utf8'}).trim();
@@ -28,6 +28,8 @@ if (mode !== 'check') {
     assert.equal(git('merge-base', source, 'HEAD'), source);
     const files = git('diff','--no-renames','--name-only',source,'HEAD').split(/\r?\n/);
     assert.deepEqual(files.sort(), [
+      '.github/ci/loopback-build.cjs',
+      '.github/ci/loopback-provider.cjs',
       '.github/ci/packaged-preview.ps1',
       '.github/ci/password-manager-preview.cjs',
       '.github/workflows/packaged-preview.yml',
@@ -124,7 +126,7 @@ const record = {
   upstream: 'https://github.com/jlcodes99/cockpit-tools',
   sourceUrl: 'https://github.com/' + env.GITHUB_REPOSITORY + '/tree/' + source,
   license: 'CC-BY-NC-SA-4.0', licenseUrl: 'https://creativecommons.org/licenses/by-nc-sa/4.0/',
-  changes: 'Test build with account management, sign-in helpers and isolated preview paths. No updater.',
+  changes: 'Disposable VM only. Loopback fixture, offline records only. Never distribute.',
 };
 fs.writeFileSync(path.join(out,'preview.json'), JSON.stringify(record,null,2) + '\n');
 console.log('Packaged the exact checked preview executable', files['cockpit-tools.exe']);

@@ -1,22 +1,24 @@
-name: Packaged Cockpit preview on a fresh Windows desktop
+name: Integrated desktop to local provider and back
 on:
   push:
-    branches: [codex/preview-ui-19f0]
+    branches: [codex/preview-flow-19f0]
 permissions:
   contents: read
   actions: read
 jobs:
   build:
-    name: Build isolated preview from 19f0b21d and verify WebView2 and Edge
+    name: Offline UI to callback (${{ matrix.mode }})
     if: github.repository == 'xydadada/cockpit-tools'
     runs-on: windows-2025
     timeout-minutes: 80
-    outputs:
-      artifact: ${{ steps.upload.outputs.artifact-id }}
-      digest: ${{ steps.upload.outputs.artifact-digest }}
-      binary: ${{ steps.fingerprint.outputs.binary }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [cockpit, edge]
     env:
       BUILD_FLAVOR: preview
+      PREVIEW_ROUTE: search
+      PREVIEW_WINDOW: ${{ matrix.mode }}
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
       CARGO_TERM_COLOR: never
@@ -33,7 +35,10 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Prepare independent test build without the updater or deep links
-        run: node .github/ci/password-manager-preview.cjs prepare
+        run: |
+          node .github/ci/password-manager-preview.cjs prepare
+          if ($LASTEXITCODE) { throw 'Unexpected tree' }
+          node .github/ci/loopback-build.cjs prepare
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - name: Compile Windows desktop with embedded production assets
@@ -79,56 +84,33 @@ jobs:
           }
       - name: Collect verified preview resources into a clean directory
         run: node .github/ci/password-manager-preview.cjs package
-      - name: Keep unsigned portable test build for one day
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: packaged-ui-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/isolated-preview/
-          retention-days: 1
-          if-no-files-found: error
-  preview:
-    needs: build
-    if: github.repository == 'xydadada/cockpit-tools'
-    runs-on: windows-2025
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [cockpit, edge, edge-private]
-        route: [direct, recent, search]
-        include:
-          - mode: edge
-            route: setup
-          - mode: cockpit
-            route: editor
-    env:
-      PREVIEW_SHA256: ${{ needs.build.outputs.binary }}
-      PREVIEW_ROUTE: ${{ matrix.route }}
-      PREVIEW_WINDOW: ${{ matrix.mode }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - if: matrix.route == 'setup'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Verify the exact preview archive before extraction
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.build.outputs.artifact }}
-          ARTIFACT_SHA: ${{ needs.build.outputs.digest }}
-        run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
-          $archive = Join-Path $env:RUNNER_TEMP preview.zip
-          $env:ARTIFACT_SHA = $env:ARTIFACT_SHA -replace '^sha256:', ''
-          if ($env:ARTIFACT_ID -notmatch '^\d+$' -or $env:ARTIFACT_SHA -notmatch '^[a-f0-9]{64}$') { throw 'Missing build outputs' }
-          gh api "repos/xydadada/cockpit-tools/actions/artifacts/$env:ARTIFACT_ID/zip" > $archive
-          if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ine $env:ARTIFACT_SHA) { throw 'Unexpected preview archive' }
-          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP preview)
-          "Archive SHA-256 verified $env:ARTIFACT_SHA"
-      - name: Verify the selected window with outbound access blocked for the preview and browsers
+      - name: Exercise the complete offline flow in the same VM without publishing the executable
+        timeout-minutes: 6
         shell: pwsh
-        run: ./.github/ci/packaged-preview.ps1
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:PREVIEW_SHA256=$env:CHECKED_EXE_SHA
+          $env:FIXTURE_EXTENSION=(Resolve-Path 'extensions/edge').Path
+          if (!(Test-Path -LiteralPath $env:FIXTURE_PROFILE -PathType Container)) {throw 'Missing fixture profile'}
+          $preview=Join-Path $env:RUNNER_TEMP 'isolated-preview'
+          $name='tools.cockpit.preview'
+          $exe=Join-Path $preview 'cockpit-tools.exe'
+          $path=Join-Path $env:RUNNER_TEMP 'local-preview.json'
+          $config=@{name=$name;path=$exe;description='Loopback test';type='stdio';allowed_origins=@('chrome-extension://dmmiammlogakijjligamlkondmoipiab/')}
+          [IO.File]::WriteAllText($path, ($config | ConvertTo-Json -Compress))
+          $parent=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Edge\NativeMessagingHosts')
+          if ($parent.GetSubKeyNames() -contains $name) { throw 'Unexpected existing host' }
+          $key=$parent.CreateSubKey($name)
+          try {
+            $key.SetValue('', $path)
+            $key.Flush()
+            $provider=Start-Process -FilePath (Get-Command node).Source -ArgumentList '.github/ci/loopback-provider.cjs' -WindowStyle Hidden -PassThru
+            & ./.github/ci/packaged-preview.ps1
+            if (!$provider.WaitForExit(12000) -or $provider.ExitCode -ne 0) {throw 'Provider did not close cleanly'}
+          } finally {
+            if ($provider -and !$provider.HasExited) {$provider.Kill()}
+            $owned=$key.GetValue('') -ceq $path -and $key.ValueCount -eq 1 -and $key.SubKeyCount -eq 0
+            $key.Dispose()
+            if ($owned) {$parent.DeleteSubKey($name,$true)}
+            $parent.Dispose()
+          }

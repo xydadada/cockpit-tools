@@ -1,7 +1,7 @@
 # On a fresh GitHub VM, drive only the shipped Cockpit window with Windows
 # accessibility patterns. Test only synthetic records, never record any URL, command line or UI text.
 $ErrorActionPreference='Stop'
-if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/preview-ui-19f0') { throw 'Only on the fork disposable machine' }
+if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/preview-flow-19f0') { throw 'Only on the fork disposable machine' }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -33,7 +33,7 @@ public static class PreviewKeyboard {
   }
 }
 '@
-$package=Join-Path $env:RUNNER_TEMP 'preview'
+$package=Join-Path $env:RUNNER_TEMP 'isolated-preview'
 $exe=Join-Path $package 'cockpit-tools.exe'
 $meta=Get-Content -Raw -LiteralPath (Join-Path $package 'preview.json') | ConvertFrom-Json
 $hash=(Get-FileHash -LiteralPath $exe).Hash
@@ -304,6 +304,46 @@ function Test-ExtensionConnection([string]$phase){
     $record.autofill -cne 'on' -or $record.privateAccess -cne 'off' -or $record.repairVisible -or $record.reloadVisible){throw 'Unexpected diagnostic'}
   Confirm-Checkpoint "packaged extension connected using the registered preview host $phase"
 }
+if($route -ne 'search' -or $mode -notin 'cockpit','edge'){throw 'Only run the two integrated fixtures'}
+$localReceipt=Join-Path $env:RUNNER_TEMP 'local-flow.txt'
+if(!(Test-Path -LiteralPath $localReceipt) -or (Get-Content -LiteralPath $localReceipt -Raw).Trim() -cne 'ready'){throw 'Provider unavailable'}
+foreach($file in (Get-ChildItem -LiteralPath $env:FIXTURE_EXTENSION -File)){
+  $packagedPath=Join-Path $package "resources/cockpit-edge/$($file.Name)"
+  if((Get-FileHash $file.FullName).Hash -cne (Get-FileHash $packagedPath).Hash){throw 'Extension changed'}
+}
+function Confirm-SavedState([int]$expectedCode){
+  $verify=Start-Process -FilePath $exe -ArgumentList '--verify-offline-store' -WorkingDirectory $package -WindowStyle Hidden -PassThru
+  if(!$verify.WaitForExit(15000)){throw 'Reader timed out'}
+  Write-Host "STORE independent reader result $($verify.ExitCode)"
+  if($verify.ExitCode -ne $expectedCode){throw 'Unexpected records after process exit'}
+}
+function Confirm-LocalFlow {
+  $script:step='local provider'
+  $sequence=@('ready','selected','show-email','matched-email','show-password','matched-password','show-totp','matched-totp','local-exchange')
+  $seen=0
+  for($i=0;$i -lt 300;$i++){
+    $rows=@(Get-Content -LiteralPath $localReceipt)
+    while($seen -lt $rows.Count){
+      if($seen -ge $sequence.Count -or $rows[$seen] -cne $sequence[$seen]){throw 'Out-of-order provider step'}
+      Write-Host "FLOW $seen $($sequence[$seen])"
+      $seen++
+    }
+    if($seen -eq $sequence.Count){break}
+    Start-Sleep -Milliseconds 250
+  }
+  if($seen -ne $sequence.Count){throw 'Did not reach local exchange'}
+  $script:step='verify chosen encrypted file changed'
+  for($i=0;$i -lt 100;$i++){
+    $changed=@(Get-ChildItem -LiteralPath $details -Filter '*.json' -File | Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash -cne $prior[$_.Name] })
+    if($changed.Count){break}
+    Start-Sleep -Milliseconds 200
+  }
+  Start-Sleep -Seconds 2
+  if((Read-RecordSet) -cne $original){throw 'Unexpected IDs after callback'}
+  $changed=@(Get-ChildItem -LiteralPath $details -Filter '*.json' -File | Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash -cne $prior[$_.Name] })
+  if($changed.Count -ne 1){throw 'Expected exactly one updated detail'}
+  Write-Host 'FLOW only one encrypted record changed'
+}
 $registration='HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\tools.cockpit.preview'
 $daily='HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\tools.cockpit.edge'
 if($route -eq 'setup'){
@@ -567,8 +607,11 @@ foreach($part in 1..$launches){
           'edge'{'^(用 Microsoft Edge 打开|Open in Microsoft Edge)$'}
           'edge-private'{'^Microsoft Edge InPrivate$'}
         }
+        $prior=@{}
+        foreach($f in (Get-ChildItem -LiteralPath $details -Filter '*.json' -File)){$prior[$f.Name]=(Get-FileHash -LiteralPath $f.FullName).Hash}
         Invoke-PreviewElement (Get-LaunchButton $label)
         Confirm-Window $mode
+        Confirm-LocalFlow
       }
     }
   } catch {
@@ -588,6 +631,8 @@ foreach($part in 1..$launches){
     if(!$proc.HasExited -and $proc.Path -ieq $exe){$proc.Kill();$null=$proc.WaitForExit(7000)}
     Start-Sleep -Seconds 2
   }
+  if(!$proc.HasExited){throw 'Preview did not close'}
+  if($part -eq 1){Confirm-SavedState 10}else{Confirm-SavedState 0}
 }
 if($route -eq 'setup'){
   if(!$proc.HasExited){throw 'Preview did not stop'}
@@ -597,4 +642,4 @@ if($route -eq 'setup'){
 }
 $expectedChecks=@{editor=28;search=21;direct=10;recent=10;setup=10}
 if($checks -ne $expectedChecks[$route]){throw 'A required step was skipped'}
-"Complete: $checks checks. Only synthetic records, no external sign-in or token exchange."
+"Complete: $checks checks. Local forms, callback, PKCE, saved identity and unchanged other account verified. No external sign-in."
