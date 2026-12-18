@@ -58,11 +58,41 @@ edit('.github/ci/password-manager-edge.cjs', [
   ['https://auth.openai.com/*','http://127.0.0.1/*'],
   ['const binary = [', 'fs.appendFileSync(process.env.GITHUB_ENV,"FIXTURE_PROFILE="+root+"\\n");\nconst binary = ['],
 ]);
+// --load-extension simulates installation on every launch. Keep the first
+// diagnostic intact. On relaunch only, don't let setup take focus away from
+// the exact desktop ticket. The extension already has loopback access here.
+const ticket = String.raw`^http://127\.0\.0\.1:145[57]/auth/edge/[0-9a-f]{32}/$`;
+const validTicket = new RegExp(ticket);
+for (const port of [1455,1457]) {
+  const url = `http://127.0.0.1:${port}/auth/edge/${'a'.repeat(32)}/`;
+  assert(validTicket.test(url));
+  for (const bad of [url+'continue',url+'?',url+'#',url.replace('127.0.0.1','localhost'),
+      url.replace('127.0.0.1','user@127.0.0.1'),url.replace(String(port),'1456'),url.slice(0,-2)+'/']) {
+    assert(!validTicket.test(bad));
+  }
+}
+edit('extensions/edge/install.js', [
+  ['if (reason === "install") chrome.runtime.openOptionsPage();', [
+    'if (reason !== "install") return;',
+    `  const ticket = new RegExp(${JSON.stringify(ticket)});`,
+    '  async function checkLaunch() {',
+    '    for (let i = 0; i < 15; i++) {',
+    '      const tabs = await chrome.tabs.query({});',
+    '      if (tabs.some(tab => !tab.incognito && ticket.test(tab.pendingUrl || tab.url || ""))) return;',
+    '      await new Promise(resolve => setTimeout(resolve, 50));',
+    '    }',
+    '    await chrome.runtime.openOptionsPage();',
+    '  }',
+    '  void checkLaunch();',
+  ].join('\n')],
+]);
 // Provision only the fresh fixture profile that already saw the setup page.
 // The desktop still selects Edge, creates the grant and launches the browser.
 edit(mod+'authorization_browser.rs', [
   ['    command\n        .arg(url.as_str())', [
-    '    if id == "edge" && url.origin().ascii_serialization() == "'+hosted+'" {',
+    '    {',
+    `        let ticket = regex::Regex::new(r"${ticket}").map_err(|_| UNAVAILABLE)?;`,
+    '        if id != "edge" || !ticket.is_match(url.as_str()) { return Err(UNAVAILABLE.into()); }',
     '        let profile = std::env::var("FIXTURE_PROFILE").map_err(|_| UNAVAILABLE)?;',
     '        let ext = std::env::var("FIXTURE_EXTENSION").map_err(|_| UNAVAILABLE)?;',
     '        command.args(["--no-first-run", "--disable-sync", "--no-proxy-server", "--disable-background-networking",',
