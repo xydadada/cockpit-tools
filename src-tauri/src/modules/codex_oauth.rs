@@ -692,6 +692,10 @@ pub async fn start_device_auth(
 #[path = "codex_oauth_callback.rs"]
 mod callback;
 
+#[cfg(any(windows, test))]
+#[path = "codex_edge_launch.rs"]
+pub(crate) mod edge_launch;
+
 fn build_auth_url(redirect_uri: &str, code_challenge: &str, state: &str) -> String {
     let mut url = Url::parse(AUTH_ENDPOINT).expect("valid Codex OAuth authorize endpoint");
     {
@@ -811,14 +815,18 @@ pub(crate) fn saved_browser_choice(login_id: &str) -> Result<(Option<SavedLogin>
 
 pub(crate) fn oauth_browser_link(login_id: &str) -> Result<Url, String> {
     let (choice, auth_url) = saved_browser_choice(login_id)?;
-    let link = browser::web_url(&auth_url)?;
+    checked_browser_link(&auth_url, choice.as_ref())
+}
+
+fn checked_browser_link(auth_url: &str, choice: Option<&SavedLogin>) -> Result<Url, String> {
+    let link = browser::web_url(auth_url)?;
     if link.scheme() != "https"
         || link.host_str() != Some("chatgpt.com")
         || link.path() != "/codex/desktop-auth"
     {
         return Err("CODEX_PRIVATE_BROWSER_SESSION_INVALID".into());
     }
-    browser_login_link(link, choice.as_ref())
+    browser_login_link(link, choice)
 }
 
 /// 将授权地址包装成官方桌面使用的 hosted login 地址。
@@ -1818,6 +1826,11 @@ async fn start_callback_server(
         }
 
         if let Ok(Some(request)) = server.try_recv() {
+            #[cfg(windows)]
+            if request.url().starts_with(edge_launch::PREFIX) {
+                edge_launch::respond(request, port, &expected_login_id);
+                continue;
+            }
             let received = callback::handle_request(request, port, |target| {
                 callback::receive(&expected_login_id, Some((&expected_state, port)), target)
             });

@@ -2712,13 +2712,13 @@ pub(crate) async fn codex_open_saved_login_browser(
     }
     #[cfg(windows)]
     let browser = browser_id.clone();
-    let (login_id, auth_url, _surface) = tauri::async_runtime::spawn_blocking(move || {
+    let (login_id, auth_url, _edge) = tauri::async_runtime::spawn_blocking(move || {
         let (selected, auth_url) = codex_oauth::saved_browser_choice(&login_id)?;
         if selected.as_ref() != Some(&saved_login) {
             return Err(INVALID.to_string());
         }
         #[cfg(windows)]
-        let surface = {
+        let launch = {
             let generation = codex_oauth::LOGIN_SURFACE
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel).wrapping_add(1);
             let edge = match browser.as_deref() {
@@ -2727,27 +2727,40 @@ pub(crate) async fn codex_open_saved_login_browser(
                     .is_some_and(|id| id.eq_ignore_ascii_case("MSEdgeHTM")),
             };
             if edge {
-                let link = codex_oauth::oauth_browser_link(&login_id)?;
-                crate::modules::edge_host::arm(&login_id, &saved_login, &link, incognito, generation)?;
+                let start = codex_oauth::edge_launch::prepare(
+                    &login_id, &saved_login, generation, incognito,
+                )?;
+                Some((generation, start))
+            } else {
+                None
             }
-            generation
         };
         #[cfg(not(windows))]
-        let surface = ();
-        Ok((login_id, auth_url, surface))
+        let launch = ();
+        Ok((login_id, auth_url, launch))
     })
     .await
     .map_err(|_| "AUTHORIZATION_BROWSER_OPEN_FAILED")??;
-    let result = if incognito {
+    #[cfg(windows)]
+    if let Some((generation, start)) = _edge {
+        // The browser gets a one-use loopback address. Only the active desktop
+        // session can resolve it to the exact authorization link it generated.
+        let opened = tauri::async_runtime::spawn_blocking(move || {
+            codex_oauth::edge_launch::open(&start, incognito)
+        })
+        .await
+        .map_err(|_| "AUTHORIZATION_BROWSER_OPEN_FAILED".to_string())
+        .and_then(|result| result);
+        if opened.is_err() {
+            crate::modules::edge_host::revoke(generation);
+        }
+        return opened;
+    }
+    if incognito {
         codex_oauth_open_incognito_browser(auth_url, browser_id).await
     } else {
         codex_oauth_open_browser(app_handle, login_id, browser_id).await
-    };
-    #[cfg(windows)]
-    if result.is_err() {
-        crate::modules::edge_host::revoke(_surface);
     }
-    result
 }
 
 /// OAuth：浏览器授权完成后按 loginId 完成登录
