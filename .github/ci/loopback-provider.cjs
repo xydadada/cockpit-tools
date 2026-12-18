@@ -10,7 +10,7 @@ const env = process.env;
 assert.equal(process.platform,'win32');
 assert.equal(env.GITHUB_REPOSITORY,'xydadada/cockpit-tools');
 assert.equal(env.RUNNER_ENVIRONMENT,'github-hosted');
-assert.equal(env.GITHUB_REF,'refs/heads/codex/preview-flow-19f0');
+assert.equal(env.GITHUB_REF,'refs/heads/codex/preview-flow-e841');
 assert.equal(env.GITHUB_EVENT_NAME,'push');
 assert(['cockpit','edge'].includes(env.PREVIEW_WINDOW));
 const receipt=path.join(env.RUNNER_TEMP,'local-flow.txt');

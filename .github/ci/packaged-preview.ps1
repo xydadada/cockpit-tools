@@ -1,7 +1,7 @@
 # On a fresh GitHub VM, drive only the shipped Cockpit window with Windows
 # accessibility patterns. Test only synthetic records, never record any URL, command line or UI text.
 $ErrorActionPreference='Stop'
-if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/preview-flow-19f0') { throw 'Only on the fork disposable machine' }
+if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/preview-flow-e841') { throw 'Only on the fork disposable machine' }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -37,7 +37,7 @@ $package=Join-Path $env:RUNNER_TEMP 'isolated-preview'
 $exe=Join-Path $package 'cockpit-tools.exe'
 $meta=Get-Content -Raw -LiteralPath (Join-Path $package 'preview.json') | ConvertFrom-Json
 $hash=(Get-FileHash -LiteralPath $exe).Hash
-if ($meta.source -cne '19f0b21d968689adf5c3bfdc7d10bb2e56a682c7' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $meta.buildRevision -cne $env:GITHUB_SHA -or
+if ($meta.source -cne 'e84134a457e2e4dcbc2871cd05b0dcf2959c4f2f' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $meta.buildRevision -cne $env:GITHUB_SHA -or
     !$meta.testOnly -or !$meta.unsigned -or $env:PREVIEW_SHA256 -notmatch '^[0-9a-f]{64}$' -or $hash -ine $env:PREVIEW_SHA256) { throw 'Bad preview' }
 if ($meta.files.PSObject.Properties.Name.Count -ne 36) { throw 'Incomplete package' }
 foreach($entry in $meta.files.PSObject.Properties) {

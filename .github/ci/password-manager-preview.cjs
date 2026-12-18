@@ -20,9 +20,9 @@ if (mode !== 'check') {
   assert.equal(env.GITHUB_ACTIONS, 'true');
   assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(env.GITHUB_REPOSITORY, 'xydadada/cockpit-tools');
-  if (env.GITHUB_REF === 'refs/heads/codex/preview-flow-19f0') {
+  if (env.GITHUB_REF === 'refs/heads/codex/preview-flow-e841') {
     // The preview UI suite uses a fixed product revision. Only its CI files may differ.
-    source = '19f0b21d968689adf5c3bfdc7d10bb2e56a682c7';
+    source = 'e84134a457e2e4dcbc2871cd05b0dcf2959c4f2f';
     const git = (...args) => require('node:child_process').execFileSync('git', args, {cwd:root,encoding:'utf8'}).trim();
     assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA);
     assert.equal(git('merge-base', source, 'HEAD'), source);

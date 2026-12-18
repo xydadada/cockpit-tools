@@ -12,7 +12,7 @@ if (write) {
   assert.equal(env.GITHUB_ACTIONS, 'true');
   assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(env.GITHUB_REPOSITORY, 'xydadada/cockpit-tools');
-  assert.equal(env.GITHUB_REF, 'refs/heads/codex/preview-flow-19f0');
+  assert.equal(env.GITHUB_REF, 'refs/heads/codex/preview-flow-e841');
   assert.equal(path.resolve(env.GITHUB_WORKSPACE), root);
   assert.equal(env.GITHUB_EVENT_NAME, 'push');
 } else assert.equal(process.argv[2], 'check');
@@ -105,7 +105,7 @@ edit(mod+'authorization_browser.rs', [
   ].join('\n')],
 ]);
 edit(src+'main.rs',[
-  ['fn main() {', 'fn main() {\n    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") || std::env::var("GITHUB_REF").as_deref() != Ok("refs/heads/codex/preview-flow-19f0") { std::process::exit(2); }'],
+  ['fn main() {', 'fn main() {\n    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") || std::env::var("GITHUB_REF").as_deref() != Ok("refs/heads/codex/preview-flow-e841") { std::process::exit(2); }'],
   ['    if let Some(code) = antigravity_cockpit_tools_lib::try_run_edge_host() {',
   '    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-offline-store")) {\n        std::process::exit(antigravity_cockpit_tools_lib::verify_offline_store());\n    }\n    if let Some(code) = antigravity_cockpit_tools_lib::try_run_edge_host() {'],
 ]);
