@@ -32,6 +32,13 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Verify the exact saved-login product commit and the Windows test suite
+        shell: pwsh
+        run: |
+          git diff --exit-code 6931730b483d187e7403460cc9dfca5724f681d7 HEAD -- . ':!.github/ci' ':!.github/workflows/packaged-preview.yml'
+          if ($LASTEXITCODE) { throw 'Product tree changed' }
+          node --check .github/ci/password-manager-edge.cjs
+          if ($LASTEXITCODE) { throw 'Invalid preview diagnostic' }
       - name: Prepare independent test build without the updater or deep links
         run: node .github/ci/password-manager-preview.cjs prepare
       - run: npm ci --no-audit --no-fund
