@@ -8,7 +8,7 @@ permissions:
 jobs:
   build:
     name: Build isolated preview from 5aa12cfd and verify WebView2 and Edge
-    if: github.repository == 'xydadada/cockpit-tools'
+    if: github.repository == 'xydadada/cockpit-tools' && !startsWith(github.event.head_commit.message, 'ci(recheck)')
     runs-on: windows-2025
     timeout-minutes: 80
     outputs:
@@ -98,7 +98,10 @@ jobs:
           if-no-files-found: error
   preview:
     needs: build
-    if: github.repository == 'xydadada/cockpit-tools'
+    if: >-
+      !cancelled() && github.repository == 'xydadada/cockpit-tools' &&
+      (needs.build.result == 'success' ||
+      (needs.build.result == 'skipped' && startsWith(github.event.head_commit.message, 'ci(recheck)')))
     runs-on: windows-2025
     timeout-minutes: 10
     strategy:
@@ -112,7 +115,8 @@ jobs:
           - mode: cockpit
             route: editor
     env:
-      PREVIEW_SHA256: ${{ needs.build.outputs.binary }}
+      PREVIEW_RECHECK: ${{ needs.build.result == 'skipped' }}
+      PREVIEW_SHA256: ${{ needs.build.outputs.binary || '305b7c6fac604b73dfc59aefd08474cc86fd8f041e8dc4a38bbf153b61d8e67f' }}
       PREVIEW_ROUTE: ${{ matrix.route }}
       PREVIEW_WINDOW: ${{ matrix.mode }}
     steps:
@@ -127,8 +131,8 @@ jobs:
       - name: Verify the exact preview archive before extraction
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.build.outputs.artifact }}
-          ARTIFACT_SHA: ${{ needs.build.outputs.digest }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact || '17311354652' }}
+          ARTIFACT_SHA: ${{ needs.build.outputs.digest || 'a31c667670d108bc1a68c8c77c2db02cfb3ecffa16a57e53724f7386605e1645' }}
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
           $archive = Join-Path $env:RUNNER_TEMP preview.zip

@@ -37,7 +37,8 @@ $package=Join-Path $env:RUNNER_TEMP 'preview'
 $exe=Join-Path $package 'cockpit-tools.exe'
 $meta=Get-Content -Raw -LiteralPath (Join-Path $package 'preview.json') | ConvertFrom-Json
 $hash=(Get-FileHash -LiteralPath $exe).Hash
-if ($meta.source -cne '5aa12cfd0a4883db49f8de248cd6139f9543c9c9' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $meta.buildRevision -cne $env:GITHUB_SHA -or
+$expectedRevision=if($env:PREVIEW_RECHECK -eq 'true'){'88ecf73f47d37dbcbe028f302d9b1d1f68738390'}else{$env:GITHUB_SHA}
+if ($meta.source -cne '5aa12cfd0a4883db49f8de248cd6139f9543c9c9' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $meta.buildRevision -cne $expectedRevision -or
     !$meta.testOnly -or !$meta.unsigned -or $env:PREVIEW_SHA256 -notmatch '^[0-9a-f]{64}$' -or $hash -ine $env:PREVIEW_SHA256) { throw 'Bad preview' }
 if ($meta.files.PSObject.Properties.Name.Count -ne 35) { throw 'Incomplete package' }
 foreach($entry in $meta.files.PSObject.Properties) {
@@ -328,15 +329,26 @@ foreach($part in 1..$launches){
     $script:window=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
     if($script:window.Current.ProcessId -ne $proc.Id){throw 'Unexpected process'}
     $step="open Codex $part"
-    $null=Find-PreviewElement '^Codex$' 'Button' 130
+    $nav='^\s*Codex(?:\s+Codex)?\s*$'
+    $expand='^(Expand sidebar|展开侧边栏)$'
+    $more='^(More Platforms|更多平台)$'
+    $null=Find-PreviewElement "($nav|$expand|$more|^(Collapse sidebar|收起侧边栏)$)" 'Button' 75
     $null=[PreviewKeyboard]::SetForegroundWindow($proc.MainWindowHandle)
     # Wait for initial navigation and the main toolbar to settle.
     Start-Sleep -Milliseconds 2200
+    if(!(Find-PreviewElement $nav 'Button' 1)){
+      $toggle=Find-PreviewElement $expand 'Button' 1
+      if($toggle){Invoke-PreviewElement $toggle; Write-Host 'Expanded classic sidebar'}
+    }
+    if(!(Find-PreviewElement $nav 'Button' 1)){
+      $overflow=Find-PreviewElement $more 'Button' 1
+      if($overflow){Invoke-PreviewElement $overflow; Write-Host 'Checked platform overflow menu'}
+    }
     $step="paste shortcut $part"
     for($attemptNav=0;$attemptNav -lt 4;$attemptNav++) {
       $shortcut=Find-PreviewElement '^(Paste accounts|粘贴账号)$' 'Button' 1
       if($shortcut){break}
-      Invoke-PreviewElement (Find-PreviewElement '^Codex$' 'Button')
+      Invoke-PreviewElement (Find-PreviewElement $nav 'Button')
       Start-Sleep -Milliseconds 1200
     }
     Invoke-PreviewElement (Find-PreviewElement '^(Paste accounts|粘贴账号)$' 'Button')
@@ -577,6 +589,15 @@ foreach($part in 1..$launches){
       $controls=@(Get-Controls)
       $counts=$controls | ForEach-Object { $_.Current.ControlType.ProgrammaticName } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }
       Write-Host "UI counts $($counts -join ',')"
+      if($step -match '^(open Codex|paste shortcut)'){
+        foreach($control in $controls){
+          $info=$control.Current
+          if($info.Name -match 'Codex|ChatGPT|[Ss]idebar|侧边栏|更多平台|More Platforms|Paste accounts|粘贴账号'){
+            $masked=$info.Name -replace '(?i)Codex|ChatGPT|sidebar|侧边栏|更多平台|More Platforms|Paste accounts|粘贴账号','*'
+            Write-Host "Navigation candidate $($info.ControlType.ProgrammaticName) length=$($info.Name.Length) tokens=$(([regex]::Matches($masked,'\*')).Count) isCodex=$($info.Name -match 'Codex')"
+          }
+        }
+      }
       foreach($known in '选择浏览器','Microsoft Edge','Microsoft Edge InPrivate','用 Microsoft Edge 打开','在 Cockpit 中登录','记住此账号的选择','配置 Edge','授权窗口','刚保存的账号','保存后授权哪个账号','本次登录账号','在浏览器中打开','保存 2 个账号并授权第 1 行','保存 2 个账号并授权第 3 行','刷新授权链接','更换账号','打开浏览器'){
         $matchesFound=@($controls|Where-Object { $_.Current.Name -ceq $known })
         if($matchesFound.Count){Write-Host "Known UI $known $($matchesFound.Count)"}
