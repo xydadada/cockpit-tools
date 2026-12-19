@@ -1,0 +1,154 @@
+// A disposable identity provider for development only. Never receive form
+// values, never log request URLs. Only the fixture may advance its own pages.
+'use strict';
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const env = process.env;
+assert.equal(process.platform,'win32');
+assert.equal(env.GITHUB_REPOSITORY,'xydadada/cockpit-tools');
+assert.equal(env.RUNNER_ENVIRONMENT,'github-hosted');
+assert.equal(env.GITHUB_REF,'refs/heads/codex/preview-flow-5aa12cfd');
+assert.equal(env.GITHUB_EVENT_NAME,'push');
+assert(['cockpit','edge'].includes(env.PREVIEW_WINDOW));
+assert(['normal','rollover'].includes(env.PREVIEW_TIMING));
+const late = env.PREVIEW_TIMING === 'rollover';
+let presented, confirmed = false;
+const receipt=path.join(env.RUNNER_TEMP,'local-flow.txt');
+assert(!fs.existsSync(receipt));
+const mark = label => fs.appendFileSync(receipt,label+'\n');
+const auth='http://127.0.0.1:18762';
+const email='birch-ui@example.invalid';
+const form=fs.readFileSync(path.join(__dirname,'webview-flow/form.html'),'utf8')
+  .replace('local+flow@example.invalid',email).replace('offline-only-中文!','offline-second-qa')
+  .replace('Offline WebView2 form','Cockpit offline integration check')
+  .replace('}, 400);','}, 1100);');
+assert(form.includes(email) && form.includes('offline-second-qa') && form.includes('currentCode()'));
+const challenge=crypto.randomBytes(32).toString('hex');
+const code=crypto.randomBytes(24).toString('hex');
+const wrap=payload=>Buffer.from(JSON.stringify(payload)).toString('base64url');
+const address='<p>'+email+'</p>';
+const steps=[
+  ['/log-in','<input type="email" name="email" autocomplete="username">','email'],
+  ['/log-in/password',address+'<input type="password" autocomplete="current-password">','password'],
+  ['/mfa-challenge/totp',address+'<p>Authenticator app</p><input name="totp" inputmode="numeric" autocomplete="one-time-code">','totp'],
+];
+let cursor=-1, launch, redirect, callback;
+const servers=[];
+function fail() { mark('failed'); process.exit(3); }
+function server(port, handle) {
+  return new Promise((ready,reject)=>{
+    const s=http.createServer((req,res)=>{
+      try {
+        assert.equal(req.socket.remoteAddress,'127.0.0.1');
+        assert.equal(req.headers.host,'127.0.0.1:'+port);
+        res.setHeader('Cache-Control','no-store');
+        res.setHeader('Referrer-Policy','no-referrer');
+        res.setHeader('X-Content-Type-Options','nosniff');
+        if(req.url==='/favicon.ico') {res.writeHead(204).end();return;}
+        Promise.resolve(handle(req,res)).catch(fail);
+      } catch { fail(); }
+    });
+    servers.push(s);
+    s.on('error',reject);
+    s.listen(port,'127.0.0.1',ready);
+  });
+}
+const timer=setTimeout(fail,240000);
+Promise.all([
+  server(18761,(req,res)=>{
+    assert.equal(cursor,-1);
+    assert.equal(req.method,'GET');
+    const url=new URL(req.url,'http://127.0.0.1:18761');
+    assert.equal(url.pathname,'/codex/desktop-auth');
+    assert.equal(url.searchParams.getAll('authorize_url').length,1);
+    const inner=new URL(url.searchParams.get('authorize_url'));
+    assert.equal(inner.origin,auth);
+    assert.equal(inner.pathname,'/oauth/authorize');
+    launch=inner.searchParams;
+    for(const name of ['redirect_uri','state','client_id','code_challenge','login_hint']){
+      assert.equal(launch.getAll(name).length,1);
+      assert(launch.get(name));
+    }
+    assert.equal(launch.get('login_hint'),email);
+    assert.equal(launch.get('code_challenge_method'),'S256');
+    assert.equal(launch.get('response_type'),'code');
+    redirect=launch.get('redirect_uri');
+    assert(/^http:\/\/localhost:(1455|1457)\/auth\/callback$/.test(redirect));
+    callback=new URL(redirect);
+    callback.searchParams.set('state',launch.get('state'));
+    callback.searchParams.set('code',code);
+    mark('selected');
+    cursor=0;
+    res.writeHead(302,{Location:auth+steps[0][0]+'?local='+challenge}).end();
+  }),
+  server(18762,async(req,res)=>{
+    if (late && cursor === 3 && req.url === '/observed-next-period?local='+challenge) {
+      assert.equal(req.method,'GET');
+      assert(!confirmed && Math.floor(Date.now()/30000) === presented + 1);
+      confirmed = true;
+      mark('fresh-period');
+      res.writeHead(204).end();
+      return;
+    }
+    if(cursor>=0 && cursor<steps.length) {
+      const [route,field,label]=steps[cursor];
+      assert.equal(req.method,'GET');
+      assert.equal(req.url,route+'?local='+challenge);
+      if(cursor) mark('matched-'+steps[cursor-1][2]);
+      mark('show-'+label);
+      cursor++;
+      const next=cursor===steps.length?'/fixture-finished?local='+challenge:steps[cursor][0]+'?local='+challenge;
+      if(label==='totp'){
+        const phase=Date.now()%30000;
+        // Deliver a real document at the requested time. Do not replace any clock.
+        if(late || phase>20000){
+          const when=late ? 27700 : 450;
+          await new Promise(resolve=>setTimeout(resolve,(when+30000-phase)%30000));
+        }
+        if(late){
+          const now=Date.now();
+          assert(now%30000>=27500 && now%30000<28750);
+          presented=Math.floor(now/30000);
+          mark('late-presented');
+        }
+      }
+      const page=form.replace('__FIELD__',field).replace('__NEXT__',JSON.stringify(next))
+        .replace('__LATE_PERIOD__', JSON.stringify(presented ?? null))
+        .replace('__OBSERVED__', JSON.stringify('/observed-next-period?local='+challenge));
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"}).end(page);
+      return;
+    }
+    if(cursor===3) {
+      assert.equal(req.method,'GET');
+      assert.equal(req.url,'/fixture-finished?local='+challenge);
+      if(late) assert(confirmed);
+      mark('matched-totp');
+      cursor++;
+      res.writeHead(302,{Location:callback.href}).end();
+      return;
+    }
+    assert.equal(cursor,4);
+    assert.equal(req.url,'/oauth/token');
+    assert.equal(req.method,'POST');
+    cursor++;
+    let body='';
+    for await(const chunk of req){ body+=chunk; assert(body.length<4096); }
+    const data=new URLSearchParams(body);
+    assert.equal(data.get('grant_type'),'authorization_code');
+    assert.equal(data.get('code'),code);
+    assert.equal(data.get('client_id'),launch.get('client_id'));
+    assert.equal(data.get('redirect_uri'),redirect);
+    assert.equal(crypto.createHash('sha256').update(data.get('code_verifier')).digest('base64url'),launch.get('code_challenge'));
+    const claims={email,'https://api.openai.com/auth':{chatgpt_user_id:'offline-birch',account_id:'offline-workspace',organization_id:'local-org'}};
+    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
+      id_token:'fixture.'+wrap(claims)+'.unused',access_token:'offline-noncredential-fixture'
+    }),()=>{
+      mark('local-exchange');
+      clearTimeout(timer);
+      for(const s of servers){ s.close();s.closeIdleConnections(); }
+    });
+  })
+]).then(()=>mark('ready')).catch(fail);
