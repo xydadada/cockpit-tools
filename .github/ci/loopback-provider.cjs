@@ -180,7 +180,10 @@ Promise.all([
     }),()=>{
       mark('local-exchange');
       clearTimeout(timer);
-      for(const s of servers){ s.close();s.closeIdleConnections(); }
+      // Edge can keep speculative TCP connections open without sending a request.
+      // The token response has finished. Stop accepting requests and close these
+      // disposable listeners' remaining sockets before reporting a clean exit.
+      for(const s of servers){ s.close();s.closeAllConnections(); }
     });
   })
 ]).then(()=>mark('ready')).catch(fail);
