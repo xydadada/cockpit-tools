@@ -14,7 +14,7 @@ assert.equal(env.GITHUB_REF,'refs/heads/codex/preview-flow-5aa12cfd');
 assert.equal(env.GITHUB_EVENT_NAME,'push');
 assert(['cockpit','edge'].includes(env.PREVIEW_WINDOW));
 assert(['normal','rollover'].includes(env.PREVIEW_TIMING));
-assert(['plain','autofocus','landing'].includes(env.PREVIEW_FORM));
+assert(['plain','autofocus','landing','delayed'].includes(env.PREVIEW_FORM));
 const late = env.PREVIEW_TIMING === 'rollover';
 let presented, confirmed = false;
 const receipt=path.join(env.RUNNER_TEMP,'local-flow.txt');
@@ -64,7 +64,7 @@ function server(port, handle) {
 }
 const timer=setTimeout(fail,240000);
 Promise.all([
-  server(18761,(req,res)=>{
+  server(18761,async(req,res)=>{
     assert.equal(cursor,-1);
     assert.equal(req.method,'GET');
     const url=new URL(req.url,'http://127.0.0.1:18761');
@@ -95,6 +95,7 @@ Promise.all([
       setTimeout(()=>mark('continue-start'),3500);
       return;
     }
+    if (env.PREVIEW_FORM==='delayed') await new Promise(resolve=>setTimeout(resolve,2200));
     res.writeHead(302,{Location:auth+steps[0][0]+'?local='+challenge}).end();
   }),
   server(18762,async(req,res)=>{
@@ -146,7 +147,7 @@ Promise.all([
         }
       }
       const page=form.replace('__FIELD__',field).replace('__NEXT__',JSON.stringify(next))
-        .replace('__AUTOFOCUS__', JSON.stringify(env.PREVIEW_FORM==='autofocus'))
+        .replace('__AUTOFOCUS__', JSON.stringify(['autofocus','delayed'].includes(env.PREVIEW_FORM)))
         .replace('__LATE_PERIOD__', JSON.stringify(presented ?? null))
         .replace('__OBSERVED__', JSON.stringify('/observed-next-period?local='+challenge));
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"}).end(page);
