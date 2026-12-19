@@ -22,7 +22,7 @@ if (mode !== 'check') {
   assert.equal(env.GITHUB_REPOSITORY, 'xydadada/cockpit-tools');
   if (env.GITHUB_REF === 'refs/heads/codex/preview-ui-clock') {
     // The preview UI suite uses a fixed product revision. Only its CI files may differ.
-    source = '6931730b483d187e7403460cc9dfca5724f681d7';
+    source = '81593249db0ad0f0fa33dd63e1c5cc9cfa4d76c8';
     const git = (...args) => require('node:child_process').execFileSync('git', args, {cwd:root,encoding:'utf8'}).trim();
     assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA);
     assert.equal(git('merge-base', source, 'HEAD'), source);
@@ -116,7 +116,7 @@ assert.equal(files['cockpit-tools.exe'], env.CHECKED_EXE_SHA.toLowerCase());
 if (fs.existsSync('target/ci/WebView2Loader.dll')) copy('target/ci/WebView2Loader.dll', 'WebView2Loader.dll');
 assert(!cfg.bundle.externalBin);
 for (const [source, dest] of Object.entries(cfg.bundle.resources)) copy('src-tauri/' + source, dest);
-assert.equal(Object.keys(files).filter(n => n.startsWith('resources/cockpit-edge/')).length, 9);
+assert.equal(Object.keys(files).filter(n => n.startsWith('resources/cockpit-edge/')).length, 8);
 assert(read('extensions/edge/setup.js').includes('tools.cockpit.preview'));
 assert(read('extensions/edge/auth-worker.mjs').includes('tools.cockpit.preview'));
 const record = {

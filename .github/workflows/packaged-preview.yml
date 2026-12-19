@@ -7,7 +7,7 @@ permissions:
   actions: read
 jobs:
   build:
-    name: Build isolated preview from 6931730b and verify WebView2 and Edge
+    name: Build isolated preview from 81593249 and verify WebView2 and Edge
     if: github.repository == 'xydadada/cockpit-tools'
     runs-on: windows-2025
     timeout-minutes: 80
@@ -35,7 +35,7 @@ jobs:
       - name: Verify the exact saved-login product commit and the Windows test suite
         shell: pwsh
         run: |
-          git diff --exit-code 6931730b483d187e7403460cc9dfca5724f681d7 HEAD -- . ':!.github/ci' ':!.github/workflows/packaged-preview.yml'
+          git diff --exit-code 81593249db0ad0f0fa33dd63e1c5cc9cfa4d76c8 HEAD -- . ':!.github/ci' ':!.github/workflows/packaged-preview.yml'
           if ($LASTEXITCODE) { throw 'Product tree changed' }
           node --check .github/ci/password-manager-edge.cjs
           if ($LASTEXITCODE) { throw 'Invalid preview diagnostic' }

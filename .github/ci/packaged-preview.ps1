@@ -37,9 +37,9 @@ $package=Join-Path $env:RUNNER_TEMP 'preview'
 $exe=Join-Path $package 'cockpit-tools.exe'
 $meta=Get-Content -Raw -LiteralPath (Join-Path $package 'preview.json') | ConvertFrom-Json
 $hash=(Get-FileHash -LiteralPath $exe).Hash
-if ($meta.source -cne '6931730b483d187e7403460cc9dfca5724f681d7' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $meta.buildRevision -cne $env:GITHUB_SHA -or
+if ($meta.source -cne '81593249db0ad0f0fa33dd63e1c5cc9cfa4d76c8' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $meta.buildRevision -cne $env:GITHUB_SHA -or
     !$meta.testOnly -or !$meta.unsigned -or $env:PREVIEW_SHA256 -notmatch '^[0-9a-f]{64}$' -or $hash -ine $env:PREVIEW_SHA256) { throw 'Bad preview' }
-if ($meta.files.PSObject.Properties.Name.Count -ne 36) { throw 'Incomplete package' }
+if ($meta.files.PSObject.Properties.Name.Count -ne 35) { throw 'Incomplete package' }
 foreach($entry in $meta.files.PSObject.Properties) {
   if((Get-FileHash -LiteralPath (Join-Path $package $entry.Name)).Hash -ine $entry.Value) {throw 'Bad package file'}
 }
@@ -277,7 +277,7 @@ function Test-PreviewSetup {
 function Test-ExtensionConnection([string]$phase){
   if($phase -ne 'missing'){Confirm-PreviewRegistration}
   $env:BUILD_FLAVOR='preview'
-  # Exercise the existing status-only test with the nine packaged files in
+  # Exercise the existing status-only test with the eight packaged files in
   # place of the source extension. No extension settings or permissions changed.
   $scriptFile=Join-Path $env:RUNNER_TEMP 'packaged-status.cjs'
   $source=Get-Content -Raw -LiteralPath '.github/ci/password-manager-edge.cjs'

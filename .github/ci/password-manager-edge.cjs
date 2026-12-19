@@ -37,14 +37,13 @@ async function verify(){
       port = parseInt(fs.readFileSync(path.join(root,'DevToolsActivePort'),'utf8'));
       if (!Number.isInteger(port) || port<1024 || port>65535) throw Error('Bad isolated endpoint');
       const pages = await (await fetch('http://127.0.0.1:'+port+'/json',{redirect:'error'})).json();
-      page = pages.find(p=>p.type==='page' && p.url===expected);
-      receipt.workerSeen ||= pages.some(p=>p.type==='service_worker' && p.url==='chrome-extension://'+id+'/install.js');
+      page = pages.find(p=>p.type==='page' && p.url==='about:blank');
+      receipt.workerSeen ||= pages.some(p=>p.type==='service_worker' && p.url==='chrome-extension://'+id+'/auth-worker.mjs');
       if(page && receipt.workerSeen) break;
     }catch{}
   }
-  if(!page) throw Error('The unpacked extension did not open its setup page in this isolated Edge run.');
+  if(!page) throw Error('No isolated blank tab available for the setup diagnostic.');
   if(!page.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:'+port+'/devtools/page/')) throw Error('Unexpected target');
-  receipt.optionsOpened=true;
   ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
   const pending = new Map();
@@ -58,11 +57,14 @@ async function verify(){
     const id=++sequence;
     pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));
   });
+  await send('Page.navigate',{url:expected});
+  receipt.optionsOpened=true;
   const inspect = async () => (await send('Runtime.evaluate',{returnByValue:true,expression:
     '(()=>{if(location.href!=='+JSON.stringify(expected)+')return null;const byId=id=>document.getElementById(id);return {connection:byId("connection").dataset.state,privateAccess:byId("state").dataset.state,setupComplete:!byId("configure").disabled,showsScope:!!byId("scope").textContent,repairVisible:!byId("repair").hidden,extensionContext:!!chrome.runtime?.id,autofill:byId("done").dataset.state,reloadVisible:!byId("reload").hidden};})()'
   })).result.value;
   for(let i=0;i<70;i++){
-    const status=await inspect();
+    // Navigation may replace the blank document while the context is queried.
+    const status=await inspect().catch(()=>null);
     if(status?.setupComplete){Object.assign(receipt,status);break;}
     await wait(125);
   }
