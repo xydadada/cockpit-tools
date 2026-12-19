@@ -1,0 +1,26 @@
+name: Check public ChatGPT page in Microsoft Edge
+on:
+  push:
+    branches: [codex/edge-public-page]
+permissions:
+  contents: read
+jobs:
+  page:
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [normal, inprivate]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/ci
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Open the public home page and check for the sign-in entry without clicking
+        run: node .github/ci/public-page.cjs ${{ matrix.mode }}
