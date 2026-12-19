@@ -53,6 +53,29 @@ edit('extensions/edge/manifest.json', [
   ['"https://chatgpt.com/*",\n    "https://auth.openai.com/*"','"http://127.0.0.1/*"'],
   ['"https://auth.openai.com/*"','"http://127.0.0.1/*"'],
 ]);
+// No account fields, tab URLs, account identifiers, or credentials in diagnostics.
+// In this disposable build the observer records only predefined control-flow labels.
+edit('extensions/edge/auth-worker.mjs', [
+  ['let active;', `let active;
+function trace(label) {
+  void fetch("http://127.0.0.1:18762/worker-event/"+label,{redirect:"error",credentials:"omit",cache:"no-store"}).catch(()=>{});
+}`],
+  ['  active = flow;', '  active = flow; trace("start");'],
+  ['  active = null;', '  trace("revoked"); active = null;'],
+  ['if (active?.windowId !== undefined && id !== active.windowId) stop(active);',
+    'if (active?.windowId !== undefined && id !== active.windowId) { trace(id === -1 ? "focus-none" : "focus-other"); stop(active); }'],
+  ['if (active && tabId !== active.tabId) stop(active);','if (active && tabId !== active.tabId) { trace("tab-changed"); stop(active); }'],
+  ['if (flow.pending) stop(flow);','if (flow.pending) { trace("pending-navigation"); stop(flow); }'],
+  ['    throw new Error("inactive");', '    trace(!tab.active ? "inactive-tab" : !win.focused ? "inactive-window" : "inactive-context"); throw new Error("inactive");'],
+  ['    flow.document = page.documentId;', '    trace("watching"); flow.document = page.documentId;'],
+  ['    flow.last = message.step;', '    trace("acknowledged"); flow.last = message.step;'],
+  ['  const {step, email} = message;', '  trace("requested"); const {step, email} = message;'],
+  ['  if (email !== null && !same(email, flow.email)) return stop(flow);','  if (email !== null && !same(email, flow.email)) { trace("mismatch"); return stop(flow); }'],
+  ['  if (!pending) return stop(flow);', '  if (!pending) {trace("sequence"); return stop(flow);}'],
+  ['  const current = await context(flow, sender, generation);', '  trace(reply?.ok ? "native-ready" : "native-unavailable"); const current = await context(flow, sender, generation);'],
+  ['if (sender.documentId === flow.document) stop(flow);', 'if (sender.documentId === flow.document) {trace("content-stop"); stop(flow);}'],
+  ['  stop(flow);\n});\n\nasync function context', '  trace("tab-url"); stop(flow);\n});\n\nasync function context'],
+]);
 edit('.github/ci/password-manager-edge.cjs', [
   ['https://chatgpt.com/*,https://auth.openai.com/*','http://127.0.0.1/*'],
   ['https://auth.openai.com/*','http://127.0.0.1/*'],

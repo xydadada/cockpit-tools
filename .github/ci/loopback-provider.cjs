@@ -90,6 +90,12 @@ Promise.all([
     res.writeHead(302,{Location:auth+steps[0][0]+'?local='+challenge}).end();
   }),
   server(18762,async(req,res)=>{
+    const worker=/^\/worker-event\/(start|revoked|focus-none|focus-other|tab-changed|pending-navigation|inactive-tab|inactive-window|inactive-context|watching|acknowledged|requested|mismatch|sequence|native-ready|native-unavailable|content-stop|tab-url)$/.exec(req.url);
+    if(worker && req.method==='GET'){
+      trace('worker-'+worker[1]);
+      res.writeHead(204).end();
+      return;
+    }
     const event = /^\/test-state\/(email|password|totp)-(focused|blurred|hidden|wrong|events|error|submitted|expired|ready)-(filled|blank)$/.exec(req.url);
     if(event && req.method==='GET'){
       trace(event.slice(1).join('-'));

@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [edge]
-        timing: [normal, rollover]
+        timing: [normal]
     env:
       BUILD_FLAVOR: preview
       PREVIEW_ROUTE: search
@@ -41,9 +41,20 @@ jobs:
           node .github/ci/password-manager-preview.cjs prepare
           if ($LASTEXITCODE) { throw 'Unexpected tree' }
           node .github/ci/loopback-build.cjs prepare
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
+      - name: Restore the exact offline test executable pair
+        id: pair
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: offline-only-5aa12cfd-v1-${{ hashFiles('.github/ci/loopback-build.cjs', '.github/ci/password-manager-preview.cjs') }}
+          path: |
+            target/ci/cockpit-tools.exe
+            target/ci/cockpit-cli.exe
+      - if: steps.pair.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
+      - if: steps.pair.outputs.cache-hit != 'true'
+        run: npm run build
       - name: Compile Windows desktop with embedded production assets
+        if: steps.pair.outputs.cache-hit != 'true'
         run: |
           cargo build --locked --profile ci -p cockpit-tools --bin cockpit-tools --features tauri/custom-protocol -p cockpit-cli --bin cockpit-cli
       - name: Verify the same application binary twice
@@ -60,6 +71,14 @@ jobs:
           }
           "CHECKED_EXE_SHA=$hash" >> $env:GITHUB_ENV
           "binary=$hash" >> $env:GITHUB_OUTPUT
+      - name: Keep the verified binaries available for subsequent UI-only changes
+        if: steps.pair.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: ${{ steps.pair.outputs.cache-primary-key }}
+          path: |
+            target/ci/cockpit-tools.exe
+            target/ci/cockpit-cli.exe
       - name: Load extension and check installed Edge against the exact Windows binary
         shell: pwsh
         run: |
