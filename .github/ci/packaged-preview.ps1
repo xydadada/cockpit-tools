@@ -213,6 +213,7 @@ function Confirm-Window([string]$kind) {
       $windows=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$pidCondition)
       foreach($view in $windows) {
         if($view.Current.Name -ceq 'Codex OAuth' -and $view.Current.NativeWindowHandle -ne $script:window.Current.NativeWindowHandle) {
+          $script:fixtureWebView=$view
           Confirm-Checkpoint 'a separate Codex OAuth window belongs to the same preview process'
           return
         }
@@ -325,12 +326,17 @@ function Confirm-SavedState([int]$expectedCode){
   if($verify.ExitCode -ne $expectedCode){throw 'Unexpected records after process exit'}
 }
 function Invoke-OfflineContinue([string]$field){
-  if($field -notin 'start','email','password','totp' -or $mode -ne 'edge'){throw 'Unexpected local form'}
-  $browser=$script:fixtureBrowser
-  $browser.Refresh()
-  if($browser.HasExited -or $browser.Path -ine $edge){throw 'Missing owned browser'}
-  $frame=[Windows.Automation.AutomationElement]::FromHandle($browser.MainWindowHandle)
-  if($frame.Current.ProcessId -ne $browser.Id){throw 'Unexpected desktop owner'}
+  if($field -notin 'start','email','password','totp'){throw 'Unexpected local form'}
+  if($mode -eq 'cockpit'){
+    $frame=$script:fixtureWebView
+    if($frame.Current.ProcessId -ne $proc.Id -or $frame.Current.NativeWindowHandle -eq $script:window.Current.NativeWindowHandle){throw 'Missing owned WebView'}
+  }else{
+    $browser=$script:fixtureBrowser
+    $browser.Refresh()
+    if($browser.HasExited -or $browser.Path -ine $edge){throw 'Missing owned browser'}
+    $frame=[Windows.Automation.AutomationElement]::FromHandle($browser.MainWindowHandle)
+    if($frame.Current.ProcessId -ne $browser.Id){throw 'Unexpected desktop owner'}
+  }
   $filter=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,"Offline QA continue $field")
   for($j=0;$j -lt 25;$j++){
     $items=$frame.FindAll([Windows.Automation.TreeScope]::Descendants,$filter)
@@ -356,7 +362,7 @@ function Confirm-LocalFlow {
   $resumed=$false
   for($i=0;$i -lt 300;$i++){
     $front=[PreviewKeyboard]::ForegroundProcess()
-    $owner=if($front -eq $script:fixtureBrowser.Id){'edge'}elseif($front -eq $proc.Id){'cockpit'}elseif(!$front){'none'}else{
+    $owner=if($mode -eq 'edge' -and $front -eq $script:fixtureBrowser.Id){'edge'}elseif($front -eq $proc.Id){'cockpit'}elseif(!$front){'none'}else{
       $other=(Get-Process -Id $front -ErrorAction SilentlyContinue).ProcessName
       if($other -in 'msedge','cockpit-tools','msedgewebview2','explorer','powershell','pwsh','conhost','WindowsTerminal','ApplicationFrameHost','ShellExperienceHost','SearchHost','cmd','node'){$other}else{'other'}
     }
