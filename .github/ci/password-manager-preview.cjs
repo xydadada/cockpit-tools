@@ -22,7 +22,7 @@ if (mode !== 'check') {
   assert.equal(env.GITHUB_REPOSITORY, 'xydadada/cockpit-tools');
   if (env.GITHUB_REF === 'refs/heads/codex/preview-ui-clock') {
     // The preview UI suite uses a fixed product revision. Only its CI files may differ.
-    source = '81593249db0ad0f0fa33dd63e1c5cc9cfa4d76c8';
+    source = '5aa12cfd0a4883db49f8de248cd6139f9543c9c9';
     const git = (...args) => require('node:child_process').execFileSync('git', args, {cwd:root,encoding:'utf8'}).trim();
     assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA);
     assert.equal(git('merge-base', source, 'HEAD'), source);
