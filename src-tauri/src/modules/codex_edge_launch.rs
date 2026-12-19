@@ -37,7 +37,8 @@ function advance() {
     location.replace('continue');
   }
 }
-setTimeout(advance, 1200);
+// Let a cold Edge profile finish loading the extension before the one-use redirect.
+setTimeout(advance, 4500);
 </script></html>"#;
 const EXPIRED: &str = "<!doctype html><meta charset=utf-8><p>本次打开已失效，请回到 Cockpit 重新打开。</p><p>This request expired. Reopen sign-in from Cockpit.</p>";
 
