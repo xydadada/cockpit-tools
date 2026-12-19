@@ -1,0 +1,41 @@
+name: Compile the disposable loopback tester for an existing local Edge test profile
+on:
+  push:
+    branches: [codex/qa-local-5aa12cfd]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TERM_COLOR: never
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node .github/ci/local-check/prepare.cjs prepare
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: cargo build --locked --profile ci -p cockpit-tools --bin cockpit-tools --features tauri/custom-protocol
+      - name: Keep only the test binary and its source hashes
+        run: |
+          $out=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/offline-check"
+          Copy-Item -LiteralPath target/ci/cockpit-tools.exe -Destination "$out/offline-check.exe"
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/generated.json" -Destination $out.FullName
+          (Get-FileHash -LiteralPath "$out/offline-check.exe").Hash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: loopback-test-only
+          retention-days: 1
+          path: ${{ runner.temp }}/offline-check/
+          if-no-files-found: error
