@@ -31,7 +31,8 @@ if (__AUTOFOCUS__) input.focus();
 window.addEventListener("error", fail);
 window.addEventListener("unhandledrejection", fail);
 next.onclick = event => {
-  if (!event.isTrusted || !verified || !document.hasFocus() || document.hidden) return fail('events');
+  if (!event.isTrusted || !verified) return fail('events');
+  if (!document.hasFocus() || document.hidden) return fail(document.hidden?'hidden':'blurred');
   location.assign(__NEXT__);
 };
 async function currentCode() {

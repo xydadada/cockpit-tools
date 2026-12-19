@@ -345,9 +345,14 @@ function Invoke-OfflineContinue([string]$field){
   }
   if($j -ge 25 -or $items[0].Current.ControlType -ne [Windows.Automation.ControlType]::Button){throw 'Missing local continue button'}
   $button=$items[0]
-  $button.SetFocus()
-  Start-Sleep -Milliseconds 180
-  if(!$button.Current.HasKeyboardFocus){throw 'Local control did not receive focus'}
+  # Moving UIA keyboard focus into WebView2 can blur its document. Invoke
+  # the verified fixture button in place. The page still checks isTrusted,
+  # document focus and visibility before it accepts the interaction.
+  if($mode -eq 'edge'){
+    $button.SetFocus()
+    Start-Sleep -Milliseconds 180
+    if(!$button.Current.HasKeyboardFocus){throw 'Local control did not receive focus'}
+  }
   $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
   Write-Host "Confirmed offline $field through the visible test button"
 }
