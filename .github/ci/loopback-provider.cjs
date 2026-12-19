@@ -37,7 +37,12 @@ const steps=[
 ];
 let cursor=-1, launch, redirect, callback;
 const servers=[];
-function fail() { mark('failed'); process.exit(3); }
+const trace=label=>fs.appendFileSync(path.join(env.RUNNER_TEMP,'offline-ui-events.txt'),label+'\n');
+function fail(error) {
+  const line=String(error?.stack || '').match(/loopback-provider\.cjs:(\d+):/)?.[1] || 'timeout';
+  trace('provider-'+line+'-stage-'+cursor);
+  mark('failed'); process.exit(3);
+}
 function server(port, handle) {
   return new Promise((ready,reject)=>{
     const s=http.createServer((req,res)=>{
@@ -85,6 +90,12 @@ Promise.all([
     res.writeHead(302,{Location:auth+steps[0][0]+'?local='+challenge}).end();
   }),
   server(18762,async(req,res)=>{
+    const event = /^\/test-state\/(email|password|totp)-(focused|blurred|hidden|wrong|events|error|submitted|expired)-(filled|blank)$/.exec(req.url);
+    if(event && req.method==='GET'){
+      trace(event.slice(1).join('-'));
+      res.writeHead(204).end();
+      return;
+    }
     if (late && cursor === 3 && req.url === '/observed-next-period?local='+challenge) {
       assert.equal(req.method,'GET');
       assert(!confirmed && Math.floor(Date.now()/30000) === presented + 1);

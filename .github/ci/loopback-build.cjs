@@ -78,6 +78,7 @@ edit(mod+'authorization_browser.rs', [
     '        let profile = std::env::var("FIXTURE_PROFILE").map_err(|_| UNAVAILABLE)?;',
     '        let ext = std::env::var("FIXTURE_EXTENSION").map_err(|_| UNAVAILABLE)?;',
     '        command.args(["--no-first-run", "--disable-sync", "--no-proxy-server", "--disable-background-networking",',
+    '            "--disable-default-apps", "--disable-component-update",',
     '            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"])',
     '            .arg(format!("--user-data-dir={profile}")).arg(format!("--disable-extensions-except={ext}"))',
     '            .arg(format!("--load-extension={ext}"));',

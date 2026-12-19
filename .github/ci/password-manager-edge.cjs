@@ -21,7 +21,7 @@ const root = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP,'edge-diagnostic-'
 const binary = ['ProgramFiles(x86)','ProgramFiles'].map(name=>path.join(process.env[name], 'Microsoft/Edge/Application/msedge.exe')).find(p=>fs.existsSync(p));
 if(!binary) throw Error('Edge stable not installed on this runner');
 const child = spawn(binary, [
-  '--headless=new','--disable-gpu','--no-first-run','--disable-background-networking','--disable-sync',
+  '--no-first-run','--disable-background-networking','--disable-sync',
   '--disable-component-update','--disable-default-apps','--host-resolver-rules=MAP * ~NOTFOUND','--no-proxy-server',
   '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+root,
   '--disable-extensions-except='+extension,'--load-extension='+extension,'about:blank',
@@ -88,6 +88,8 @@ async function verify(){
   fs.writeFileSync(path.join(out,'edge-diagnostic.png'),Buffer.from(screenshot.data,'base64'));
   const version=await (await fetch('http://127.0.0.1:'+port+'/json/version',{redirect:'error'})).json();
   receipt.browser=version.Browser;receipt.checked=true;
+  // Finish the first desktop launch before testing the next desktop launch.
+  await wait(6500);
 }
 const timer=setTimeout(()=>{child.kill();process.exit(2)},32000);
 verify().catch(e=>{receipt.error=e.message;process.exitCode=1}).finally(async()=>{

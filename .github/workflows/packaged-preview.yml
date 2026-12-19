@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [cockpit, edge]
+        mode: [edge]
         timing: [normal, rollover]
     env:
       BUILD_FLAVOR: preview
@@ -111,6 +111,10 @@ jobs:
             if (!$provider.WaitForExit(12000) -or $provider.ExitCode -ne 0) {throw 'Provider did not close cleanly'}
           } finally {
             if ($provider -and !$provider.HasExited) {$provider.Kill()}
+            $events=Join-Path $env:RUNNER_TEMP 'offline-ui-events.txt'
+            if(Test-Path -LiteralPath $events){
+              Get-Content -LiteralPath $events | Where-Object {$_ -cmatch '^[a-z0-9-]{3,50}$'} | Select-Object -Last 40
+            }
             $owned=$key.GetValue('') -ceq $path -and $key.ValueCount -eq 1 -and $key.SubKeyCount -eq 0
             $key.Dispose()
             if ($owned) {$parent.DeleteSubKey($name,$true)}

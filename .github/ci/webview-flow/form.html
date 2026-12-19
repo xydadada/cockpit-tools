@@ -8,8 +8,15 @@
 const input = document.querySelector("input");
 const next = document.querySelector("#next");
 let inputs = 0, changes = 0, verified = false;
-function fail() { location.replace("/unexpected"); }
-document.querySelector("form").onsubmit = event => { event.preventDefault(); fail(); };
+const step = input.type==='password'?'password':input.name;
+function report(reason) {
+  const state=reason || (document.hidden?'hidden':document.hasFocus()?'focused':'blurred');
+  return fetch('/test-state/'+step+'-'+state+'-'+(input.value?'filled':'blank'),{cache:'no-store',redirect:'error'}).catch(()=>{});
+}
+function fail(reason) { report(typeof reason==='string'?reason:'error').finally(()=>location.replace("/unexpected")); }
+document.querySelector("form").onsubmit = event => { event.preventDefault(); fail('submitted'); };
+for(const delay of [100,600,2000,5000,15000,35000,60000]) setTimeout(()=>report(),delay);
+window.addEventListener('blur',()=>report());
 const presented = __LATE_PERIOD__;
 const period = () => Math.floor(Date.now() / 30000);
 if (presented !== null && (period() !== presented || Date.now() % 30000 < 27500)) fail();
@@ -35,15 +42,16 @@ const timer = setInterval(async () => {
   clearInterval(timer);
   const expected = input.name === "email" ? "local+flow@example.invalid"
     : input.type === "password" ? "offline-only-中文!" : await currentCode();
-  if (input.value !== expected || !document.hasFocus() || document.hidden ||
-      (input.name === "totp" && Date.now() % 30000 >= 27500)) return fail();
+  if (input.value !== expected) return fail('wrong');
+  if (!document.hasFocus() || document.hidden) return fail(document.hidden?'hidden':'blurred');
+  if (input.name === "totp" && Date.now() % 30000 >= 27500) return fail('expired');
   if (presented !== null) {
     if (period() !== presented + 1) return fail();
     const response = await fetch(__OBSERVED__, {redirect:'error',cache:'no-store'});
     if (response.status !== 204) return fail();
   }
   setTimeout(() => {
-    if (inputs !== 1 || changes !== 1 || input.value !== expected) return fail();
+    if (inputs !== 1 || changes !== 1 || input.value !== expected) return fail('events');
     verified = true;
     next.click(); // Only this local fixture advances the form.
   }, 400);
