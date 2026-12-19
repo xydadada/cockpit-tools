@@ -39,6 +39,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Product tree changed' }
           node --check .github/ci/password-manager-edge.cjs
           if ($LASTEXITCODE) { throw 'Invalid preview diagnostic' }
+      - name: Run account selection, field matching, setup and worker regressions on Windows
+        run: node --test tests/edgeLoginFields.test.ts tests/edgeSelection.test.ts tests/edgeSetup.test.ts tests/edgeWorker.test.ts
       - name: Prepare independent test build without the updater or deep links
         run: node .github/ci/password-manager-preview.cjs prepare
       - run: npm ci --no-audit --no-fund
