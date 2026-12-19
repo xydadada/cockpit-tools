@@ -31,6 +31,69 @@ test("only the top-level OpenAI sign-in page receives the isolated helper", () =
   assert.match(host, /"allowed_origins": \[ORIGIN\]/);
 });
 
+function launchPage(language = "en") {
+  const source = readFileSync(new URL("../src-tauri/src/modules/codex_edge_launch.rs", import.meta.url), "utf8");
+  const script = source.match(/const PAGE: &str = r#"[\s\S]*?<script>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script);
+  let now = 0;
+  let focused = true;
+  const redirects: string[] = [];
+  const message = { textContent: "" };
+  const document = {
+    hidden: false, documentElement: { lang: "" }, title: "",
+    hasFocus: () => focused,
+    querySelector: (selector: string) => selector === "main" ? message : { textContent: "" },
+  };
+  const timers: Array<{ at: number; fn: () => void }> = [];
+  vm.runInNewContext(script, {
+    document, navigator: { language }, performance: { now: () => now },
+    location: { replace: (path: string) => redirects.push(path) },
+    setTimeout: (fn: () => void, ms: number) => timers.push({ at: now + ms, fn }),
+  });
+  return {
+    redirects, message, document,
+    focus: (value: boolean) => { focused = value; },
+    advance(until: number) {
+      while (timers.length && timers[0].at <= until) {
+        const timer = timers.shift()!;
+        assert.ok(timer.at > now);
+        now = timer.at;
+        timer.fn();
+      }
+      now = until;
+    },
+  };
+}
+
+test("a cold Edge launch allows a three-second worker startup and redirects once in the foreground", () => {
+  const page = launchPage();
+  page.advance(3000);
+  assert.deepEqual(page.redirects, []);
+  page.document.hidden = true;
+  page.advance(5500);
+  assert.deepEqual(page.redirects, []);
+  page.document.hidden = false;
+  page.focus(false);
+  page.advance(7000);
+  assert.deepEqual(page.redirects, []);
+  page.focus(true);
+  page.advance(7250);
+  page.advance(30000);
+  assert.deepEqual(page.redirects, ["continue"]);
+});
+
+test("an expired background launch cannot redirect when the user returns", () => {
+  for (const language of ["en", "zh-CN"]) {
+    const page = launchPage(language);
+    page.focus(false);
+    page.advance(26000);
+    page.focus(true);
+    page.advance(30000);
+    assert.deepEqual(page.redirects, []);
+    assert.match(page.message.textContent, language === "en" ? /timed out/ : /超时/);
+  }
+});
+
 test("the sign-in worker loads at startup and onboarding opens only on installation", () => {
   const manifest = JSON.parse(file("manifest.json"));
   let calls = 0;
