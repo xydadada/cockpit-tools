@@ -8,6 +8,12 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class PreviewKeyboard {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  public static uint ForegroundProcess() {
+    uint id;
+    GetWindowThreadProcessId(GetForegroundWindow(), out id);
+    return id;
+  }
   [StructLayout(LayoutKind.Sequential)]
   struct GuiInfo {
     public int size, flags;
@@ -319,7 +325,7 @@ function Confirm-SavedState([int]$expectedCode){
   if($verify.ExitCode -ne $expectedCode){throw 'Unexpected records after process exit'}
 }
 function Invoke-OfflineContinue([string]$field){
-  if($field -notin 'email','password','totp' -or $mode -ne 'edge'){throw 'Unexpected local form'}
+  if($field -notin 'start','email','password','totp' -or $mode -ne 'edge'){throw 'Unexpected local form'}
   $browser=$script:fixtureBrowser
   $browser.Refresh()
   if($browser.HasExited -or $browser.Path -ine $edge){throw 'Missing owned browser'}
@@ -344,13 +350,21 @@ function Confirm-LocalFlow {
   $sequence=@('ready','selected','show-email','continue-email','matched-email','show-password','continue-password','matched-password','show-totp')
   if($env:PREVIEW_TIMING -eq 'rollover'){$sequence+=@('late-presented','fresh-period')}
   $sequence+=@('continue-totp','matched-totp','local-exchange')
+  if($env:PREVIEW_FORM -eq 'landing'){$sequence=$sequence[0..1]+@('continue-start')+$sequence[2..($sequence.Length-1)]}
   $seen=0
+  $lastOwner=''
   for($i=0;$i -lt 300;$i++){
+    $front=[PreviewKeyboard]::ForegroundProcess()
+    $owner=if($front -eq $script:fixtureBrowser.Id){'edge'}elseif($front -eq $proc.Id){'cockpit'}elseif(!$front){'none'}else{
+      $other=(Get-Process -Id $front -ErrorAction SilentlyContinue).ProcessName
+      if($other -in 'msedge','cockpit-tools','msedgewebview2','explorer','powershell','pwsh','conhost','WindowsTerminal','ApplicationFrameHost','ShellExperienceHost','SearchHost','cmd','node'){$other}else{'other'}
+    }
+    if($owner -ne $lastOwner){Write-Host "Foreground process: $owner";$lastOwner=$owner}
     $rows=@(Get-Content -LiteralPath $localReceipt)
     while($seen -lt $rows.Count){
       if($seen -ge $sequence.Count -or $rows[$seen] -cne $sequence[$seen]){throw 'Out-of-order provider step'}
       Write-Host "FLOW $seen $($sequence[$seen])"
-      if($rows[$seen] -match '^continue-(email|password|totp)$'){Invoke-OfflineContinue $Matches[1]}
+      if($rows[$seen] -match '^continue-(start|email|password|totp)$'){Invoke-OfflineContinue $Matches[1]}
       $seen++
     }
     if($seen -eq $sequence.Count){break}

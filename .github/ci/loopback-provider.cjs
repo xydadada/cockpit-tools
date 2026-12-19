@@ -14,7 +14,7 @@ assert.equal(env.GITHUB_REF,'refs/heads/codex/preview-flow-5aa12cfd');
 assert.equal(env.GITHUB_EVENT_NAME,'push');
 assert(['cockpit','edge'].includes(env.PREVIEW_WINDOW));
 assert(['normal','rollover'].includes(env.PREVIEW_TIMING));
-assert(['plain','autofocus'].includes(env.PREVIEW_FORM));
+assert(['plain','autofocus','landing'].includes(env.PREVIEW_FORM));
 const late = env.PREVIEW_TIMING === 'rollover';
 let presented, confirmed = false;
 const receipt=path.join(env.RUNNER_TEMP,'local-flow.txt');
@@ -88,6 +88,13 @@ Promise.all([
     callback.searchParams.set('code',code);
     mark('selected');
     cursor=0;
+    if(env.PREVIEW_FORM==='landing'){
+      const to=auth+steps[0][0]+'?local='+challenge;
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; script-src 'unsafe-inline'"})
+        .end('<!doctype html><title>Offline local provider</title><button type="button">Offline QA continue start</button><script>document.querySelector("button").onclick=e=>{if(e.isTrusted&&document.hasFocus())location.assign('+JSON.stringify(to)+')}</script>');
+      setTimeout(()=>mark('continue-start'),3500);
+      return;
+    }
     res.writeHead(302,{Location:auth+steps[0][0]+'?local='+challenge}).end();
   }),
   server(18762,async(req,res)=>{

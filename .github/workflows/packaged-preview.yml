@@ -16,7 +16,11 @@ jobs:
       matrix:
         mode: [edge]
         timing: [normal, rollover]
-        form: [plain, autofocus]
+        form: [landing]
+        include:
+          - mode: edge
+            timing: normal
+            form: autofocus
     env:
       BUILD_FLAVOR: preview
       PREVIEW_ROUTE: search
