@@ -9,6 +9,7 @@ const input = document.querySelector("input");
 const next = document.querySelector("#next");
 let inputs = 0, changes = 0, verified = false;
 const step = input.type==='password'?'password':input.name;
+next.disabled = true;
 function report(reason) {
   const state=reason || (document.hidden?'hidden':document.hasFocus()?'focused':'blurred');
   return fetch('/test-state/'+step+'-'+state+'-'+(input.value?'filled':'blank'),{cache:'no-store',redirect:'error'}).catch(()=>{});
@@ -21,6 +22,7 @@ const presented = __LATE_PERIOD__;
 const period = () => Math.floor(Date.now() / 30000);
 if (presented !== null && (period() !== presented || Date.now() % 30000 < 27500)) fail();
 input.addEventListener("input", () => {
+  if (!document.hasFocus() || document.hidden) return fail(document.hidden?'hidden':'blurred');
   if (presented !== null && period() !== presented + 1) fail();
   inputs++;
 });
@@ -28,7 +30,10 @@ input.addEventListener("change", () => changes++);
 input.focus();
 window.addEventListener("error", fail);
 window.addEventListener("unhandledrejection", fail);
-next.onclick = () => verified ? location.assign(__NEXT__) : fail();
+next.onclick = event => {
+  if (!event.isTrusted || !verified || !document.hasFocus() || document.hidden) return fail('events');
+  location.assign(__NEXT__);
+};
 async function currentCode() {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("12345678901234567890"),
     {name: "HMAC", hash: "SHA-1"}, false, ["sign"]);
@@ -43,7 +48,7 @@ const timer = setInterval(async () => {
   const expected = input.name === "email" ? "local+flow@example.invalid"
     : input.type === "password" ? "offline-only-中文!" : await currentCode();
   if (input.value !== expected) return fail('wrong');
-  if (!document.hasFocus() || document.hidden) return fail(document.hidden?'hidden':'blurred');
+  if (document.hidden) return fail('hidden');
   if (input.name === "totp" && Date.now() % 30000 >= 27500) return fail('expired');
   if (presented !== null) {
     if (period() !== presented + 1) return fail();
@@ -53,7 +58,9 @@ const timer = setInterval(async () => {
   setTimeout(() => {
     if (inputs !== 1 || changes !== 1 || input.value !== expected) return fail('events');
     verified = true;
-    next.click(); // Only this local fixture advances the form.
+    next.textContent = 'Offline QA continue ' + step;
+    next.disabled = false;
+    void report('ready');
   }, 400);
 }, 80);
 </script>

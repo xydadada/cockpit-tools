@@ -227,6 +227,7 @@ function Confirm-Window([string]$kind) {
         $edgeProcess.Refresh()
         if($edgeProcess.HasExited){throw 'Edge closed early'}
         if($edgeProcess.MainWindowHandle -ne [IntPtr]::Zero){
+          $script:fixtureBrowser=$edgeProcess
           Confirm-Checkpoint "Microsoft Edge window opened by the preview with the requested mode $kind"
           return
         }
@@ -317,16 +318,39 @@ function Confirm-SavedState([int]$expectedCode){
   Write-Host "STORE independent reader result $($verify.ExitCode)"
   if($verify.ExitCode -ne $expectedCode){throw 'Unexpected records after process exit'}
 }
+function Invoke-OfflineContinue([string]$field){
+  if($field -notin 'email','password','totp' -or $mode -ne 'edge'){throw 'Unexpected local form'}
+  $browser=$script:fixtureBrowser
+  $browser.Refresh()
+  if($browser.HasExited -or $browser.Path -ine $edge){throw 'Missing owned browser'}
+  $frame=[Windows.Automation.AutomationElement]::FromHandle($browser.MainWindowHandle)
+  if($frame.Current.ProcessId -ne $browser.Id){throw 'Unexpected desktop owner'}
+  $filter=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,"Offline QA continue $field")
+  for($j=0;$j -lt 25;$j++){
+    $items=$frame.FindAll([Windows.Automation.TreeScope]::Descendants,$filter)
+    if($items.Count -eq 1 -and $items[0].Current.IsEnabled -and !$items[0].Current.IsOffscreen){break}
+    Start-Sleep -Milliseconds 160
+  }
+  if($j -ge 25 -or $items[0].Current.ControlType -ne [Windows.Automation.ControlType]::Button){throw 'Missing local continue button'}
+  $button=$items[0]
+  $button.SetFocus()
+  Start-Sleep -Milliseconds 180
+  if(!$button.Current.HasKeyboardFocus){throw 'Local control did not receive focus'}
+  $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Write-Host "Confirmed offline $field through the visible test button"
+}
 function Confirm-LocalFlow {
   $script:step='local provider'
-  $sequence=@('ready','selected','show-email','matched-email','show-password','matched-password','show-totp','matched-totp','local-exchange')
-  if($env:PREVIEW_TIMING -eq 'rollover'){$sequence=$sequence[0..6]+@('late-presented','fresh-period')+$sequence[7..8]}
+  $sequence=@('ready','selected','show-email','continue-email','matched-email','show-password','continue-password','matched-password','show-totp')
+  if($env:PREVIEW_TIMING -eq 'rollover'){$sequence+=@('late-presented','fresh-period')}
+  $sequence+=@('continue-totp','matched-totp','local-exchange')
   $seen=0
   for($i=0;$i -lt 300;$i++){
     $rows=@(Get-Content -LiteralPath $localReceipt)
     while($seen -lt $rows.Count){
       if($seen -ge $sequence.Count -or $rows[$seen] -cne $sequence[$seen]){throw 'Out-of-order provider step'}
       Write-Host "FLOW $seen $($sequence[$seen])"
+      if($rows[$seen] -match '^continue-(email|password|totp)$'){Invoke-OfflineContinue $Matches[1]}
       $seen++
     }
     if($seen -eq $sequence.Count){break}
