@@ -7,7 +7,7 @@ permissions:
   actions: read
 jobs:
   build:
-    name: Offline UI to callback (${{ matrix.mode }}, ${{ matrix.timing }})
+    name: Offline UI to callback (${{ matrix.mode }}, ${{ matrix.timing }}, ${{ matrix.form }})
     if: github.repository == 'xydadada/cockpit-tools'
     runs-on: windows-2025
     timeout-minutes: 80
@@ -15,10 +15,12 @@ jobs:
       fail-fast: false
       matrix:
         mode: [edge]
-        timing: [normal]
+        timing: [normal, rollover]
+        form: [plain, autofocus]
     env:
       BUILD_FLAVOR: preview
       PREVIEW_ROUTE: search
+      PREVIEW_FORM: ${{ matrix.form }}
       PREVIEW_TIMING: ${{ matrix.timing }}
       PREVIEW_WINDOW: ${{ matrix.mode }}
       CARGO_INCREMENTAL: '0'
@@ -63,6 +65,7 @@ jobs:
         run: |
           $exe = (Resolve-Path target/ci/cockpit-tools.exe).Path
           $hash = (Get-FileHash -LiteralPath $exe).Hash
+          if ('${{ steps.pair.outputs.cache-hit }}' -eq 'true' -and $hash -cne '9BAF3FBE024C0FF30C62C51FD0A48DD28414D443B44FBC2F38EFD3352AC84646') { throw 'Unexpected cached executable' }
           $reports = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/frontend-receipts").FullName
           foreach ($attempt in 1,2) {
             $receipt = & ./scripts/release/verify-embedded-frontend.ps1 -Executable $exe -ExpectedSha256 $hash -EvidenceRoot $reports -TimeoutSeconds 120 | ConvertFrom-Json

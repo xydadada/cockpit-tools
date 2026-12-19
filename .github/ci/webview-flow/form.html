@@ -27,7 +27,7 @@ input.addEventListener("input", () => {
   inputs++;
 });
 input.addEventListener("change", () => changes++);
-input.focus();
+if (__AUTOFOCUS__) input.focus();
 window.addEventListener("error", fail);
 window.addEventListener("unhandledrejection", fail);
 next.onclick = event => {

@@ -14,6 +14,7 @@ assert.equal(env.GITHUB_REF,'refs/heads/codex/preview-flow-5aa12cfd');
 assert.equal(env.GITHUB_EVENT_NAME,'push');
 assert(['cockpit','edge'].includes(env.PREVIEW_WINDOW));
 assert(['normal','rollover'].includes(env.PREVIEW_TIMING));
+assert(['plain','autofocus'].includes(env.PREVIEW_FORM));
 const late = env.PREVIEW_TIMING === 'rollover';
 let presented, confirmed = false;
 const receipt=path.join(env.RUNNER_TEMP,'local-flow.txt');
@@ -138,6 +139,7 @@ Promise.all([
         }
       }
       const page=form.replace('__FIELD__',field).replace('__NEXT__',JSON.stringify(next))
+        .replace('__AUTOFOCUS__', JSON.stringify(env.PREVIEW_FORM==='autofocus'))
         .replace('__LATE_PERIOD__', JSON.stringify(presented ?? null))
         .replace('__OBSERVED__', JSON.stringify('/observed-next-period?local='+challenge));
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"}).end(page);
