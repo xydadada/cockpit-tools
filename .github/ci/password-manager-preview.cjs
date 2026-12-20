@@ -35,6 +35,8 @@ if (mode !== 'check') {
       '.github/ci/password-manager-preview.cjs',
       '.github/ci/webview-flow/form.html',
       '.github/workflows/packaged-preview.yml',
+      'src-tauri/src/modules/codex_edge_launch.rs',
+      'tests/edgeSetup.test.ts',
     ]);
     if (mode === 'prepare') assert.equal(git('status','--porcelain','--untracked-files=no'), '');
     console.log('Verified product tree', source, 'CI revision', env.GITHUB_SHA);
