@@ -1,0 +1,143 @@
+name: Packaged Cockpit preview on a fresh Windows desktop
+on:
+  push:
+    branches: [codex/preview-ui-3be947fe]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    name: Build isolated preview from 3be947fe and verify WebView2 and Edge
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 80
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.upload.outputs.artifact-digest }}
+      binary: ${{ steps.fingerprint.outputs.binary }}
+    env:
+      BUILD_FLAVOR: preview
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: '0'
+    steps:
+      - name: Keep the checked-in line endings on hosted Windows
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify the exact saved-login product commit and the Windows test suite
+        shell: pwsh
+        run: |
+          git diff --exit-code 3be947fe2886ecea0bb5a4aeefbb08bb115b5c78 HEAD -- . ':!.github/ci' ':!.github/workflows/packaged-preview.yml'
+          if ($LASTEXITCODE) { throw 'Product tree changed' }
+          node --check .github/ci/password-manager-edge.cjs
+          if ($LASTEXITCODE) { throw 'Invalid preview diagnostic' }
+      - name: Run account selection, field matching, setup and worker regressions on Windows
+        run: node --test tests/edgeLoginFields.test.ts tests/edgeSelection.test.ts tests/edgeSetup.test.ts tests/edgeWorker.test.ts
+      - name: Prepare independent test build without the updater or deep links
+        run: node .github/ci/password-manager-preview.cjs prepare
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Compile Windows desktop with embedded production assets
+        run: |
+          cargo build --locked --profile ci -p cockpit-tools --bin cockpit-tools --features tauri/custom-protocol -p cockpit-cli --bin cockpit-cli
+      - name: Verify the same application binary twice
+        id: fingerprint
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/ci/cockpit-tools.exe).Path
+          $hash = (Get-FileHash -LiteralPath $exe).Hash
+          $reports = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/frontend-receipts").FullName
+          foreach ($attempt in 1,2) {
+            $receipt = & ./scripts/release/verify-embedded-frontend.ps1 -Executable $exe -ExpectedSha256 $hash -EvidenceRoot $reports -TimeoutSeconds 120 | ConvertFrom-Json
+            if ($receipt.status -ne 'Passed' -or $receipt.artifactSha256 -ne $hash -or $receipt.exitCode -ne 0) { throw 'WebView2 did not pass' }
+            Write-Output "WebView2 launch $attempt passed for $hash"
+          }
+          "CHECKED_EXE_SHA=$hash" >> $env:GITHUB_ENV
+          "binary=$hash" >> $env:GITHUB_OUTPUT
+      - name: Load extension and check installed Edge against the exact Windows binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted Windows only' }
+          $exe = (Resolve-Path target/ci/cockpit-tools.exe).Path
+          $name = if ($env:BUILD_FLAVOR -eq 'preview') { 'tools.cockpit.preview' } else { 'tools.cockpit.edge' }
+          $path = Join-Path $env:RUNNER_TEMP 'host-status-only.json'
+          $config = @{ name=$name; path=$exe; description='Isolated connection test'; type='stdio'; allowed_origins=@('chrome-extension://dmmiammlogakijjligamlkondmoipiab/') }
+          [IO.File]::WriteAllText($path, ($config | ConvertTo-Json -Compress))
+          $parent = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Edge\NativeMessagingHosts')
+          if ($parent.GetSubKeyNames() -contains $name) { throw 'Refusing to overwrite existing registration' }
+          $key = $parent.CreateSubKey($name)
+          try {
+            $key.SetValue('', $path)
+            $key.Flush()
+            node .github/ci/password-manager-edge.cjs
+            if ($LASTEXITCODE) { throw 'Extension connection failed' }
+          } finally {
+            $owned = $key.GetValue('') -ceq $path -and $key.ValueCount -eq 1 -and $key.SubKeyCount -eq 0
+            $key.Dispose()
+            if ($owned) { $parent.DeleteSubKey($name, $true) }
+            $parent.Dispose()
+          }
+      - name: Collect verified preview resources into a clean directory
+        run: node .github/ci/password-manager-preview.cjs package
+      - name: Keep unsigned portable test build for one day
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packaged-ui-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/isolated-preview/
+          retention-days: 1
+          if-no-files-found: error
+  preview:
+    needs: build
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [cockpit, edge, edge-private]
+        route: [direct, recent, search]
+        include:
+          - mode: edge
+            route: setup
+          - mode: cockpit
+            route: editor
+    env:
+      PREVIEW_SHA256: ${{ needs.build.outputs.binary }}
+      PREVIEW_ROUTE: ${{ matrix.route }}
+      PREVIEW_WINDOW: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - if: matrix.route == 'setup'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify the exact preview archive before extraction
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact }}
+          ARTIFACT_SHA: ${{ needs.build.outputs.digest }}
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
+          $archive = Join-Path $env:RUNNER_TEMP preview.zip
+          $env:ARTIFACT_SHA = $env:ARTIFACT_SHA -replace '^sha256:', ''
+          if ($env:ARTIFACT_ID -notmatch '^\d+$' -or $env:ARTIFACT_SHA -notmatch '^[a-f0-9]{64}$') { throw 'Missing build outputs' }
+          gh api "repos/xydadada/cockpit-tools/actions/artifacts/$env:ARTIFACT_ID/zip" > $archive
+          if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ine $env:ARTIFACT_SHA) { throw 'Unexpected preview archive' }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP preview)
+          "Archive SHA-256 verified $env:ARTIFACT_SHA"
+      - name: Verify the selected window with outbound access blocked for the preview and browsers
+        shell: pwsh
+        run: ./.github/ci/packaged-preview.ps1
