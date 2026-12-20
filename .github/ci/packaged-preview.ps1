@@ -1,7 +1,7 @@
 # On a fresh GitHub VM, drive only the shipped Cockpit window with Windows
 # accessibility patterns. Test only synthetic records, never record any URL, command line or UI text.
 $ErrorActionPreference='Stop'
-if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/preview-flow-5696ee4b') { throw 'Only on the fork disposable machine' }
+if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'xydadada/cockpit-tools' -or $env:GITHUB_REF -cne 'refs/heads/codex/edge-focus-5696ee4b') { throw 'Only on the fork disposable machine' }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -253,7 +253,8 @@ function Confirm-Window([string]$kind) {
   for($i=0;$i -lt 40;$i++){
     $owned=@(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' AND ParentProcessId=$($proc.Id)" | Where-Object { $_.ExecutablePath -ieq $edge })
     if($owned.Count -eq 1) {
-      if($env:PREVIEW_FORM -eq 'missing' -and ($owned[0].CommandLine -notmatch '--disable-extensions(\s|$)' -or $owned[0].CommandLine -match '--load-extension')){throw 'Expected an extension-free launch'}
+      if($kind -eq 'edge' -and $env:PREVIEW_FORM -eq 'missing' -and ($owned[0].CommandLine -notmatch '--disable-extensions(\s|$)' -or $owned[0].CommandLine -match '--load-extension')){throw 'Expected an extension-free launch'}
+      if($kind -eq 'edge-private' -and ($owned[0].CommandLine -notmatch '--load-extension=' -or $owned[0].CommandLine -notmatch '--user-data-dir=')){throw 'Missing profile with private access off'}
       $private=$owned[0].CommandLine -match '(?i)(?:^|\s)--inprivate(?:\s|$)'
       $new=$owned[0].CommandLine -match '(?:^|\s)--new-window(?:\s|$)'
       if(($kind -eq 'edge-private') -ne $private -or ($private -and !$new)){throw 'Incorrect window mode'}
@@ -341,7 +342,7 @@ function Test-ExtensionConnection([string]$phase){
     $record.autofill -cne 'on' -or $record.privateAccess -cne 'off' -or $record.repairVisible -or $record.reloadVisible){throw 'Unexpected diagnostic'}
   Confirm-Checkpoint "packaged extension connected using the registered preview host $phase"
 }
-if($route -ne 'search' -or $mode -notin 'cockpit','edge'){throw 'Only run the two integrated fixtures'}
+if($route -ne 'search' -or $mode -notin 'cockpit','edge','edge-private'){throw 'Only run the two integrated fixtures'}
 $localReceipt=Join-Path $env:RUNNER_TEMP 'local-flow.txt'
 if(!(Test-Path -LiteralPath $localReceipt) -or (Get-Content -LiteralPath $localReceipt -Raw).Trim() -cne 'ready'){throw 'Provider unavailable'}
 foreach($file in (Get-ChildItem -LiteralPath $env:FIXTURE_EXTENSION -File)){
@@ -434,7 +435,7 @@ function Confirm-LocalFlow {
   $resumed=$false
   for($i=0;$i -lt 300;$i++){
     $front=[PreviewKeyboard]::ForegroundProcess()
-    $owner=if($mode -eq 'edge' -and $front -eq $script:fixtureBrowser.Id){'edge'}elseif($front -eq $proc.Id){'cockpit'}elseif(!$front){'none'}else{
+    $owner=if($mode -in 'edge','edge-private' -and $front -eq $script:fixtureBrowser.Id){'edge'}elseif($front -eq $proc.Id){'cockpit'}elseif(!$front){'none'}else{
       $other=(Get-Process -Id $front -ErrorAction SilentlyContinue).ProcessName
       if($other -in 'msedge','cockpit-tools','msedgewebview2','explorer','powershell','pwsh','conhost','WindowsTerminal','ApplicationFrameHost','ShellExperienceHost','SearchHost','cmd','node'){$other}else{'other'}
     }
@@ -777,6 +778,34 @@ foreach($part in 1..$launches){
         foreach($f in (Get-ChildItem -LiteralPath $details -Filter '*.json' -File)){$prior[$f.Name]=(Get-FileHash -LiteralPath $f.FullName).Hash}
         Invoke-PreviewElement (Get-LaunchButton $label)
         Confirm-Window $mode
+        if($mode -eq 'edge' -and $env:PREVIEW_FORM -eq 'delayed'){
+          $step='verify 32 seconds out of focus before the first redirect'
+          $browser=$script:fixtureBrowser
+          $desktop=[IntPtr]$script:window.Current.NativeWindowHandle
+          if($script:window.Current.ProcessId -ne $proc.Id -or !$desktop){throw 'Preview window missing'}
+          $browser.Refresh()
+          if($browser.HasExited -or $browser.Path -ine $edge){throw 'Browser lost'}
+          $edgeWindow=$browser.MainWindowHandle
+          $frame=[Windows.Automation.AutomationElement]::FromHandle($edgeWindow)
+          if($frame.Current.ProcessId -ne $browser.Id){throw 'Unknown window'}
+          for($i=0;$i -lt 50;$i++){
+            if($frame.Current.Name -match 'Cockpit · (Opening sign-in|正在打开登录页)'){break}
+            Start-Sleep -Milliseconds 100
+          }
+          if($i -ge 50){throw 'Launch page did not become visible'}
+          $null=[PreviewKeyboard]::SetForegroundWindow($desktop)
+          if([PreviewKeyboard]::GetForegroundWindow() -ne $desktop){$script:window.SetFocus()}
+          Start-Sleep -Milliseconds 400
+          $clock=[Diagnostics.Stopwatch]::StartNew()
+          while($clock.Elapsed.TotalSeconds -lt 32) {
+            if([PreviewKeyboard]::GetForegroundWindow() -ne $desktop){throw 'Focus did not stay on Cockpit'}
+            if((Get-Content -LiteralPath $localReceipt -Raw).Trim() -cne 'ready'){throw 'Early navigation while in background'}
+            Start-Sleep -Milliseconds 250
+          }
+          Write-Host 'FLOW held launch in background for over 32 seconds with no redirect'
+          $null=[PreviewKeyboard]::SetForegroundWindow($edgeWindow)
+          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){$frame.SetFocus()}
+        }
         Confirm-LocalFlow
       }
     }
@@ -824,7 +853,7 @@ $expectedChecks=@{editor=28;search=21;direct=10;recent=10;setup=10}
 if($checks -ne $expectedChecks[$route]){throw 'A required step was skipped'}
 if($env:PREVIEW_FORM -eq 'missing') {
   if(@(Get-Content -LiteralPath $localReceipt).Count -ne 3){throw 'Unexpected provider progress'}
-  Write-Host 'Complete: missing extension in offline Edge, setup visible and both saved records unchanged after restart.'
+  Write-Host 'Complete: private access off in offline Edge, setup visible and both saved records unchanged after restart.'
   return
 }
 "Complete: $checks checks. Local forms, callback, PKCE, saved identity and unchanged other account verified. No external sign-in."

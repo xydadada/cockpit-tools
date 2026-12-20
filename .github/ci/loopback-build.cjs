@@ -12,7 +12,7 @@ if (write) {
   assert.equal(env.GITHUB_ACTIONS, 'true');
   assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(env.GITHUB_REPOSITORY, 'xydadada/cockpit-tools');
-  assert.equal(env.GITHUB_REF, 'refs/heads/codex/preview-flow-5696ee4b');
+  assert.equal(env.GITHUB_REF, 'refs/heads/codex/edge-focus-5696ee4b');
   assert.equal(path.resolve(env.GITHUB_WORKSPACE), root);
   assert.equal(env.GITHUB_EVENT_NAME, 'push');
 } else assert.equal(process.argv[2], 'check');
@@ -114,8 +114,24 @@ edit(mod+'authorization_browser.rs', [
     '        .arg(url.as_str())',
   ].join('\n')],
 ]);
+// Use a newly created Edge profile. Its real InPrivate permission stays off.
+edit(mod+'codex_oauth.rs', [
+  ['            .args(kind.launch_args(auth_url))\n            .spawn()', [
+    '            .args({',
+    '                let ticket = regex::Regex::new(r"^http://127[.]0[.]0[.]1:145[57]/auth/edge/[0-9a-f]{32}/$").map_err(|_| "bad fixture")?;',
+    '                if id != "edge" || !ticket.is_match(auth_url) { return Err("bad fixture".into()); }',
+    '                let profile = std::env::var("FIXTURE_PROFILE").map_err(|_| "bad fixture")?;',
+    '                let ext = std::env::var("FIXTURE_EXTENSION").map_err(|_| "bad fixture")?;',
+    '                vec!["--no-first-run".to_string(),"--disable-sync".into(),"--disable-background-networking".into(),',
+    '                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1".into(),',
+    '                    format!("--user-data-dir={profile}"), format!("--disable-extensions-except={ext}"), format!("--load-extension={ext}")]',
+    '            })',
+    '            .args(kind.launch_args(auth_url))',
+    '            .spawn()',
+  ].join('\n')],
+]);
 edit(src+'main.rs',[
-  ['fn main() {', 'fn main() {\n    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") || std::env::var("GITHUB_REF").as_deref() != Ok("refs/heads/codex/preview-flow-5696ee4b") { std::process::exit(2); }'],
+  ['fn main() {', 'fn main() {\n    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") || std::env::var("GITHUB_REF").as_deref() != Ok("refs/heads/codex/edge-focus-5696ee4b") { std::process::exit(2); }'],
   ['    if let Some(code) = antigravity_cockpit_tools_lib::try_run_edge_host() {',
   '    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-offline-store")) {\n        std::process::exit(antigravity_cockpit_tools_lib::verify_offline_store());\n    }\n    if let Some(code) = antigravity_cockpit_tools_lib::try_run_edge_host() {'],
 ]);

@@ -20,7 +20,7 @@ if (mode !== 'check') {
   assert.equal(env.GITHUB_ACTIONS, 'true');
   assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(env.GITHUB_REPOSITORY, 'xydadada/cockpit-tools');
-  if (env.GITHUB_REF === 'refs/heads/codex/preview-flow-5696ee4b') {
+  if (env.GITHUB_REF === 'refs/heads/codex/edge-focus-5696ee4b') {
     // The preview UI suite uses a fixed product revision. Only its CI files may differ.
     source = '5696ee4b1e1dd15c6d084bfd6451802d75f2e7ae';
     const git = (...args) => require('node:child_process').execFileSync('git', args, {cwd:root,encoding:'utf8'}).trim();

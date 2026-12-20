@@ -10,9 +10,9 @@ const env = process.env;
 assert.equal(process.platform,'win32');
 assert.equal(env.GITHUB_REPOSITORY,'xydadada/cockpit-tools');
 assert.equal(env.RUNNER_ENVIRONMENT,'github-hosted');
-assert.equal(env.GITHUB_REF,'refs/heads/codex/preview-flow-5696ee4b');
+assert.equal(env.GITHUB_REF,'refs/heads/codex/edge-focus-5696ee4b');
 assert.equal(env.GITHUB_EVENT_NAME,'push');
-assert(['cockpit','edge'].includes(env.PREVIEW_WINDOW));
+assert(['cockpit','edge','edge-private'].includes(env.PREVIEW_WINDOW));
 assert(['normal','rollover'].includes(env.PREVIEW_TIMING));
 assert(['plain','autofocus','landing','delayed','missing','hinted','paste'].includes(env.PREVIEW_FORM));
 const hinted = ['hinted','paste'].includes(env.PREVIEW_FORM);
@@ -35,7 +35,7 @@ const address='<p>'+email+'</p>';
 const steps=[
   ['/log-in','<input type="email" name="email" autocomplete="username">','email'],
   ['/log-in/password',address+'<input type="password" autocomplete="current-password">','password'],
-  ['/mfa-challenge/'+crypto.randomBytes(16).toString('hex'),address+'<p>\u67e5\u770b\u4f60\u7684\u8eab\u4efd\u9a8c\u8bc1\u5668\u5e94\u7528</p><input name="totp" inputmode="numeric" autocomplete="one-time-code">','totp'],
+  ['/mfa-challenge/'+crypto.randomBytes(16).toString('hex'),address+'<p>\u67e5\u770b\u4f60\u7684\u8eab\u4efd\u9a8c\u8bc1\u5668\u5e94\u7528</p>'+ '<input style="width:32px" name="totp" inputmode="numeric" maxlength="1">'.repeat(6)+'','totp'],
 ];
 let cursor=-1, launch, redirect, callback;
 const servers=[];
