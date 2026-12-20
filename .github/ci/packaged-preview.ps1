@@ -730,7 +730,21 @@ foreach($part in 1..$launches){
     Start-Sleep -Seconds 2
   }
   if(!$proc.HasExited){throw 'Preview did not close'}
-  if($part -eq 1 -or $env:PREVIEW_FORM -eq 'missing'){Confirm-SavedState 10}else{Confirm-SavedState 0}
+  if($part -eq 1){Confirm-SavedState 10}
+  elseif($env:PREVIEW_FORM -eq 'missing'){
+    # The existing independent reader checks pending claims on first read and
+    # completed claims on subsequent reads. Keep the first ID receipt and run
+    # the pending assertions again against the unmodified encrypted files.
+    $marker=Join-Path $data 'offline-id-check'
+    $before=(Get-FileHash -LiteralPath $marker).Hash
+    if((Read-RecordSet) -cne $original){throw 'Unexpected files after restart'}
+    Move-Item -LiteralPath $marker -Destination (Join-Path $data 'original-id-receipt')
+    Confirm-SavedState 10
+    if((Get-FileHash -LiteralPath $marker).Hash -cne $before){throw 'Unexpected identities after restart'}
+    $trace=@(Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'offline-ui-events.txt'))
+    if(!($trace -match '^email-.*-blank$') -or ($trace -match '-filled$|^worker-')){throw 'Expected an untouched email form without a worker'}
+    Write-Host 'Verified both pending identities, untouched email form and disconnected launch after restart.'
+  }else{Confirm-SavedState 0}
 }
 if($route -eq 'setup'){
   if(!$proc.HasExited){throw 'Preview did not stop'}

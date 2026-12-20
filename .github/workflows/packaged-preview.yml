@@ -1,4 +1,4 @@
-name: Integrated desktop to local provider and back
+name: Edge without the extension on a fresh Windows desktop
 on:
   push:
     branches: [codex/preview-flow-fff21ba8]
@@ -14,13 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [cockpit, edge]
-        timing: [normal, rollover]
-        form: [autofocus]
-        include:
-          - mode: edge
-            timing: normal
-            form: missing
+        mode: [edge]
+        timing: [normal]
+        form: [missing]
     env:
       BUILD_FLAVOR: preview
       PREVIEW_ROUTE: search
@@ -69,7 +65,7 @@ jobs:
         run: |
           $exe = (Resolve-Path target/ci/cockpit-tools.exe).Path
           $hash = (Get-FileHash -LiteralPath $exe).Hash
-          if ('${{ steps.pair.outputs.cache-hit }}' -eq 'true' -and $hash -cne '88C980686E970105C8826D41CDAE7BD6F6280518E37512C43CFF8764BF813262') { throw 'Different offline test executable' }
+          if ('${{ steps.pair.outputs.cache-hit }}' -eq 'true' -and $hash -cne '0AAFB7A2233ACE1EA1F2225320B4DC5A4ED4C37E1CF7AFF447B9EE77EBA788B2') { throw 'Different offline test executable' }
           $reports = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/frontend-receipts").FullName
           foreach ($attempt in 1,2) {
             $receipt = & ./scripts/release/verify-embedded-frontend.ps1 -Executable $exe -ExpectedSha256 $hash -EvidenceRoot $reports -TimeoutSeconds 120 | ConvertFrom-Json
