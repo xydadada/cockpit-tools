@@ -1,4 +1,4 @@
-name: Edge without the extension on a fresh Windows desktop
+name: Confirm pre-rollover WebView2 steps on two fresh Windows desktops
 on:
   push:
     branches: [codex/preview-flow-fff21ba8]
@@ -14,9 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [edge]
-        timing: [normal]
-        form: [missing]
+        mode: [cockpit]
+        timing: [rollover]
+        form: [autofocus, plain]
     env:
       BUILD_FLAVOR: preview
       PREVIEW_ROUTE: search

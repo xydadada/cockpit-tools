@@ -8,7 +8,17 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class PreviewKeyboard {
-  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  public static bool ClickOffline(IntPtr owner, uint pid, int x, int y) {
+    uint actual;
+    if(GetForegroundWindow()!=owner || GetWindowThreadProcessId(owner,out actual)==0 || actual!=pid || !SetCursorPos(x,y))return false;
+    if(GetForegroundWindow()!=owner)return false;
+    mouse_event(2,0,0,0,UIntPtr.Zero);
+    mouse_event(4,0,0,0,UIntPtr.Zero);
+    return true;
+  }
   public static uint ForegroundProcess() {
     uint id;
     GetWindowThreadProcessId(GetForegroundWindow(), out id);
@@ -354,7 +364,24 @@ function Invoke-OfflineContinue([string]$field){
     Start-Sleep -Milliseconds 180
     if(!$button.Current.HasKeyboardFocus){throw 'Local control did not receive focus'}
   }
-  $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  # Verify the actual foreground window before invoking an offline test control.
+  # A PID by itself is insufficient when both top-level windows share a process.
+  if($mode -eq 'cockpit'){
+    $owner=[IntPtr]$frame.Current.NativeWindowHandle
+    if($owner -eq [IntPtr]::Zero -or $frame.Current.Name -cne 'Codex OAuth'){throw 'Missing fixture owner'}
+    if([PreviewKeyboard]::GetForegroundWindow() -ne $owner){
+      $null=[PreviewKeyboard]::SetForegroundWindow($owner)
+      Start-Sleep -Milliseconds 300
+    }
+    if([PreviewKeyboard]::GetForegroundWindow() -ne $owner){throw 'Local form not in foreground'}
+    # A user clicks the visible button. Avoid UIA focus changes on the form.
+    $pos=$button.GetClickablePoint()
+    $hit=[Windows.Automation.AutomationElement]::FromPoint($pos)
+    if(!$button.Equals($hit) -or $button.Current.IsOffscreen -or !$button.Current.IsEnabled){throw 'Visible button no longer at point'}
+    if(![PreviewKeyboard]::ClickOffline($owner,$proc.Id,[int]$pos.X,[int]$pos.Y)){throw 'Could not confirm visible fixture control'}
+  }else{
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  }
   Write-Host "Confirmed offline $field through the visible test button"
 }
 function Confirm-LocalFlow {
