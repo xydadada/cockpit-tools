@@ -44,7 +44,6 @@ jobs:
           if ($LASTEXITCODE) { throw 'Unexpected tree' }
           node .github/ci/loopback-build.cjs prepare
       - name: Restore the exact offline test executable pair
-        if: false
         id: pair
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -66,7 +65,7 @@ jobs:
         run: |
           $exe = (Resolve-Path target/ci/cockpit-tools.exe).Path
           $hash = (Get-FileHash -LiteralPath $exe).Hash
-          if ('${{ steps.pair.outputs.cache-hit }}' -eq 'true' -and $hash -cne '7A9EFC04A0E0B0F54EB6700B18290D5EEF60FFA6E6DFE9329F9F41C82BCFA4B9') { throw 'Unexpected cached offline binary' }
+          if ('${{ steps.pair.outputs.cache-hit }}' -eq 'true' -and $hash -cne '2967EFAD98CB949605655248F5BF90C5D0E6118D1AF7E5B73D3B7130069CA727') { throw 'Unexpected cached offline binary' }
           $reports = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/frontend-receipts").FullName
           foreach ($attempt in 1,2) {
             $receipt = & ./scripts/release/verify-embedded-frontend.ps1 -Executable $exe -ExpectedSha256 $hash -EvidenceRoot $reports -TimeoutSeconds 120 | ConvertFrom-Json

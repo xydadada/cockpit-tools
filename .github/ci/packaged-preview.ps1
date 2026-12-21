@@ -816,9 +816,23 @@ foreach($part in 1..$launches){
           if(!$observed){throw 'No visible recovery button'}
           Write-Host 'FLOW visible tab waited over 32 seconds for browser chrome without redirect'
           $step='return to visible launch page'
-          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){throw 'Lost window'}
+          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){
+            $fg=[PreviewKeyboard]::GetForegroundWindow()
+            $edgeOwned=[PreviewKeyboard]::ForegroundProcess() -eq $browser.Id
+            Write-Host "QA foreground changed edgeOwned=$edgeOwned"
+            if($edgeOwned){
+              $popup=[Windows.Automation.AutomationElement]::FromHandle($fg)
+              $prompt=@($popup.FindAll([Windows.Automation.TreeScope]::Subtree,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -match 'turn off developer mode|关闭开发人员模式|developer mode extensions|developer mode is on|extensions are running in developer mode|扩展正在开发人员模式下运行'})
+              Write-Host "QA browser developer-mode notice detected=$($prompt.Count -gt 0)"
+            }
+            if($browser.HasExited -or $browser.Path -ine $edge -or $frame.Current.ProcessId -ne $browser.Id -or $frame.Current.Name -notmatch 'Cockpit · (Opening sign-in|正在打开登录页)'){throw 'Unverified launch'}
+            $null=[PreviewKeyboard]::SetForegroundWindow($edgeWindow)
+            Start-Sleep -Milliseconds 100
+          }
+          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){throw 'Could not return to browser window'}
           $resume=@($frame.FindAll([Windows.Automation.TreeScope]::Descendants,$buttonCondition) | Where-Object { $_.Current.Name -match '^(Continue sign-in|继续登录)$' -and !$_.Current.IsOffscreen })
           if($resume.Count -ne 1){throw 'Lost recovery control'}
+          $step='confirm resume button under pointer'
           $pos=$resume[0].GetClickablePoint()
           $hit=[Windows.Automation.AutomationElement]::FromPoint($pos)
           if(!$hit.Equals($resume[0])){throw 'Recovery control is covered'}
