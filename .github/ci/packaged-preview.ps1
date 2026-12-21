@@ -374,8 +374,31 @@ foreach($part in 1..$launches){
       Invoke-PreviewElement (Find-PreviewElement $nav 'Button')
       Start-Sleep -Milliseconds 1200
     }
-    Invoke-PreviewElement (Find-PreviewElement '^(Paste accounts|粘贴账号)$' 'Button')
-    Confirm-Checkpoint "opened packaged Codex and paste dialog $part"
+    $entry=$env:PREVIEW_ENTRY
+    if($part -eq 1 -and $entry -in 'oauth','token'){
+      $step="open Add Account via the toolbar then $entry"
+      Invoke-PreviewElement (Find-PreviewElement '^(Add Account|添加账号)$' 'Button')
+      if($entry -eq 'oauth'){
+        Invoke-PreviewElement (Find-PreviewElement '^OAuth (Authorization|授权)$' 'Button')
+        $field=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'Edit|ComboBox'
+      } else {
+        Invoke-PreviewElement (Find-PreviewElement '^Token / JSON$' 'Button')
+        $field=Find-PreviewElement 'session JSON|accessToken|Sub2API JSON' 'Edit'
+      }
+      $step="Ctrl+V from $entry must open review with both rows intact"
+      $clipboardRows=$one+[Environment]::NewLine+$two
+      Send-FixturePaste $field $clipboardRows
+      $review=Find-PreviewElement '(Paste one account|email----|每行|邮箱----|固定.*密钥)' 'Edit'
+      $actual=$review.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+      if($actual.Replace([string][char]13,'') -cne $clipboardRows.Replace([string][char]13,'')){throw 'Rows changed in transit'}
+      $accept=Find-PreviewElement 'Import 2 pending accounts|导入 2 个待授权账号' 'Button'
+      if(!$accept.Current.IsEnabled){throw 'Review not ready'}
+      if((Test-Path -LiteralPath $details) -and @(Get-ChildItem -LiteralPath $details -Filter '*.json').Count){throw 'Credentials written before review'}
+      Confirm-Checkpoint "Ctrl+V in $entry opened review with both rows unchanged before saving"
+    } else {
+      Invoke-PreviewElement (Find-PreviewElement '^(Paste accounts|粘贴账号)$' 'Button')
+      Confirm-Checkpoint "opened packaged Codex and paste dialog $part"
+    }
     if($route -eq 'setup'){
       Test-PreviewSetup
       $step='verify connection with app running'
