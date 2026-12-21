@@ -14,6 +14,7 @@ jobs:
       matrix:
         mode: [regular, private]
         overlay: [find, address]
+        repeat: [1, 2]
     env:
       QA_MODE: ${{ matrix.mode }}
       QA_OVERLAY: ${{ matrix.overlay }}

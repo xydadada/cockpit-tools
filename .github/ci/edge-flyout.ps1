@@ -53,11 +53,27 @@ try{
     if($proc.HasExited -or $proc.Path -ine $edge -or !$own -or !$title){throw 'Unexpected foreground'}
   }
   $null=[Flyout]::SetForegroundWindow($handle)
-  Start-Sleep -Milliseconds 700
+  Start-Sleep -Milliseconds 2000
   Assert-LocalBrowser
   $keys=if($env:QA_OVERLAY -eq 'find'){'^f'}else{'^l'}
   [Windows.Forms.SendKeys]::SendWait($keys)
-  Start-Sleep -Seconds 9
+  Start-Sleep -Milliseconds 500
+  if($env:QA_OVERLAY -eq 'find'){
+    if([Flyout]::GetForegroundWindow() -eq $handle){
+      Assert-LocalBrowser
+      [Windows.Forms.SendKeys]::SendWait($keys)
+      Start-Sleep -Milliseconds 450
+    }
+    $flyout=[Flyout]::GetForegroundWindow()
+    if($flyout -eq $handle -or ![Flyout]::OwnsFocus($handle,$proc.Id)){throw 'Find did not get focus'}
+    Write-Host 'QA confirmed an Edge-owned flyout held foreground'
+  }
+  $hold=[Diagnostics.Stopwatch]::StartNew()
+  while($hold.Elapsed.TotalSeconds -lt 9) {
+    if($env:QA_OVERLAY -eq 'find' -and [Flyout]::GetForegroundWindow() -ne $flyout){throw 'Edge released Find before the test dismissed it'}
+    if([IO.File]::ReadAllText($marker) -ne 'waiting'){throw 'Redirect while held'}
+    Start-Sleep -Milliseconds 175
+  }
   if([IO.File]::ReadAllText($marker) -cne 'waiting'){throw 'Unexpected early navigation'}
   Assert-LocalBrowser
   $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
