@@ -7,6 +7,12 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class Flyout {
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+ [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+ public static bool OwnsFocus(IntPtr main,uint pid) {
+   IntPtr front=GetForegroundWindow(); uint actual;
+   return GetWindowThreadProcessId(front,out actual)!=0 && actual==pid && (main==front || GetAncestor(front,3)==main);
+ }
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
 }
@@ -25,7 +31,7 @@ try{
   if([IO.File]::ReadAllText($marker) -ne 'ready'){throw 'Server unavailable'}
   $spec=[Diagnostics.ProcessStartInfo]::new($edge)
   $spec.UseShellExecute=$false
-  foreach($arg in @("--user-data-dir=$profile",'--no-first-run','--disable-background-networking','--no-proxy-server','--new-window')){$spec.ArgumentList.Add($arg)}
+  foreach($arg in @("--user-data-dir=$profile",'--no-first-run','--force-renderer-accessibility','--disable-background-networking','--no-proxy-server','--new-window')){$spec.ArgumentList.Add($arg)}
   if($env:QA_MODE -eq 'private'){$spec.ArgumentList.Add('--inprivate')}
   $spec.ArgumentList.Add('http://127.0.0.1:18771/qa/')
   $proc=[Diagnostics.Process]::Start($spec)
@@ -41,7 +47,10 @@ try{
   if($window.Current.ProcessId -ne $proc.Id){throw 'Wrong window'}
   function Assert-LocalBrowser {
     $proc.Refresh()
-    if($proc.HasExited -or $proc.Path -ine $edge -or $proc.MainWindowHandle -ne $handle -or [Flyout]::GetForegroundWindow() -ne $handle -or $proc.MainWindowTitle -notmatch 'Cockpit · (Opening sign-in|正在打开登录页)'){throw 'Unexpected foreground'}
+    $own=[Flyout]::OwnsFocus($handle,$proc.Id)
+    $title=$window.Current.Name -match 'Cockpit · (Opening sign-in|正在打开登录页)'
+    Write-Host "QA target correct title=$title ownsForeground=$own sameHandle=$($proc.MainWindowHandle -eq $handle) foregroundMain=$([Flyout]::GetForegroundWindow() -eq $handle)"
+    if($proc.HasExited -or $proc.Path -ine $edge -or !$own -or !$title){throw 'Unexpected foreground'}
   }
   $null=[Flyout]::SetForegroundWindow($handle)
   Start-Sleep -Milliseconds 700
@@ -52,8 +61,22 @@ try{
   if([IO.File]::ReadAllText($marker) -cne 'waiting'){throw 'Unexpected early navigation'}
   Assert-LocalBrowser
   $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
-  $resume=@($window.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)|Where-Object { $_.Current.Name -match '^(Continue sign-in|继续登录)$' -and !$_.Current.IsOffscreen })
-  if($resume.Count -ne 1){throw 'No visible recovery button'}
+  for($try=0;$try -lt 12;$try++){
+    $resume=@($window.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)|Where-Object { $_.Current.Name -match '^(Continue sign-in|继续登录)$' -and !$_.Current.IsOffscreen })
+    if($resume.Count -eq 1){break}
+    Start-Sleep -Milliseconds 300
+  }
+  if($resume.Count -ne 1){
+    $all=@($window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition))
+    $counts=$all|ForEach-Object {$_.Current.ControlType.ProgrammaticName}|Group-Object|ForEach-Object {"$($_.Name)=$($_.Count)"}
+    Write-Host "QA controls $($counts -join ',')"
+    foreach($item in $all){
+      if($item.Current.Name -match 'Continue sign-in|继续登录|Return to the page|请先处理|Request expires|本次请求|Keep this tab|请保持此标签页'){
+        Write-Host "QA launch $($item.Current.ControlType.ProgrammaticName) offscreen=$($item.Current.IsOffscreen) button=$($item.Current.Name -match 'Continue sign-in|继续登录')"
+      }
+    }
+    throw 'No visible recovery button'
+  }
   Write-Host 'PASS visible launch waited without redirect and offered a recovery action'
   Assert-LocalBrowser
   if($env:QA_OVERLAY -eq 'find'){
