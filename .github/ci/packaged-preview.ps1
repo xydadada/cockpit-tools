@@ -48,8 +48,6 @@ public static class PreviewKeyboard {
     public IntPtr active, focus, capture, menu, move, caret;
     public int left, top, right, bottom;
   }
-  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr handle, int command);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
   [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
@@ -783,8 +781,6 @@ foreach($part in 1..$launches){
         if($mode -eq 'edge' -and $env:PREVIEW_FORM -eq 'delayed'){
           $step='verify 32 seconds out of focus before the first redirect'
           $browser=$script:fixtureBrowser
-          $desktop=[IntPtr]$script:window.Current.NativeWindowHandle
-          if($script:window.Current.ProcessId -ne $proc.Id -or !$desktop){throw 'Preview window missing'}
           $browser.Refresh()
           if($browser.HasExited -or $browser.Path -ine $edge){throw 'Browser lost'}
           $edgeWindow=$browser.MainWindowHandle
@@ -795,29 +791,31 @@ foreach($part in 1..$launches){
             Start-Sleep -Milliseconds 100
           }
           if($i -ge 50){throw 'Launch page did not become visible'}
-          # Minimize only the isolated Edge window whose title and owner were checked.
-          if(![PreviewKeyboard]::ShowWindowAsync($edgeWindow,6)){throw 'Minimize request failed'}
-          for($m=0;$m -lt 30;$m++){
-            if([PreviewKeyboard]::IsIconic($edgeWindow)){break}
-            Start-Sleep -Milliseconds 100
+          # Keep the launch tab in the background. Only switch between the
+          # disposable browser's own tabs. Never read an address or page data.
+          Add-Type -AssemblyName System.Windows.Forms
+          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){throw 'Fixture not foreground'}
+          [Windows.Forms.SendKeys]::SendWait('^t')
+          $step='verify browser holds the untouched background launch tab'
+          $tabFilter=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::TabItem)
+          function Get-LaunchTab {
+            $matchesFound=@($frame.FindAll([Windows.Automation.TreeScope]::Descendants,$tabFilter) | Where-Object { $_.Current.Name -match 'Cockpit · (Opening sign-in|正在打开登录页)' })
+            if($matchesFound.Count -ne 1){throw 'Launch tab missing or ambiguous'}
+            return $matchesFound[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
           }
-          if($m -ge 30){throw 'Window did not minimize'}
+          Start-Sleep -Milliseconds 900
           $clock=[Diagnostics.Stopwatch]::StartNew()
           while($clock.Elapsed.TotalSeconds -lt 32) {
-            if(![PreviewKeyboard]::IsIconic($edgeWindow) -or [PreviewKeyboard]::GetForegroundWindow() -eq $edgeWindow){throw 'Edge did not stay minimized'}
+            if($browser.HasExited -or $frame.Current.ProcessId -ne $browser.Id){throw 'Fixture closed'}
             if((Get-Content -LiteralPath $localReceipt -Raw).Trim() -cne 'ready'){throw 'Early navigation while in background'}
-            Start-Sleep -Milliseconds 250
+            if((Get-LaunchTab).Current.IsSelected){throw 'Launch tab returned too soon'}
+            Start-Sleep -Milliseconds 400
           }
           Write-Host 'FLOW held launch in background for over 32 seconds with no redirect'
-          $step='return to verified minimized launch window'
-          if($browser.HasExited -or $frame.Current.ProcessId -ne $browser.Id){throw 'Lost browser window'}
-          if(![PreviewKeyboard]::ShowWindowAsync($edgeWindow,9)){throw 'Restore request failed'}
-          for($m=0;$m -lt 30;$m++){
-            if(![PreviewKeyboard]::IsIconic($edgeWindow) -and [PreviewKeyboard]::GetForegroundWindow() -eq $edgeWindow){break}
-            $null=[PreviewKeyboard]::SetForegroundWindow($edgeWindow)
-            Start-Sleep -Milliseconds 150
-          }
-          if($m -ge 30){throw 'Edge did not regain foreground'}
+          $step='return to the exact launch tab'
+          (Get-LaunchTab).Select()
+          Start-Sleep -Milliseconds 350
+
         }
         Confirm-LocalFlow
       }
