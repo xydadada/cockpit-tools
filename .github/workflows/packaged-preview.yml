@@ -16,6 +16,14 @@ jobs:
       matrix:
         include:
           - {mode: cockpit, timing: normal, form: plain}
+          - {mode: cockpit, timing: rollover, form: plain}
+          - {mode: cockpit, timing: normal, form: paste}
+          - {mode: edge, timing: normal, form: slow}
+          - {mode: edge, timing: normal, form: stuck}
+          - {mode: edge, timing: rollover, form: stuck}
+          - {mode: edge, timing: normal, form: delayed}
+          - {mode: edge, timing: normal, form: hinted}
+          - {mode: edge-private, timing: normal, form: missing}
     env:
       BUILD_FLAVOR: preview
       PREVIEW_ROUTE: search
@@ -46,9 +54,9 @@ jobs:
           node .github/ci/loopback-build.cjs prepare
       - name: Restore the exact offline test executable pair
         id: pair
-        if: false # Pin the freshly built binary hash before reusing the cache.
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
+          fail-on-cache-miss: true
           key: click-734d0af1fc0c7487ea997b00592e94b68d58009f-v1
           path: |
             target/ci/cockpit-tools.exe
@@ -67,7 +75,7 @@ jobs:
         run: |
           $exe = (Resolve-Path target/ci/cockpit-tools.exe).Path
           $hash = (Get-FileHash -LiteralPath $exe).Hash
-          if ('${{ steps.pair.outputs.cache-hit }}' -eq 'true' -and $hash -cne 'PIN_NEWLY_VERIFIED_EXE_BEFORE_RESTORE') { throw 'Unexpected cached offline binary' }
+          if ('${{ steps.pair.outputs.cache-hit }}' -eq 'true' -and $hash -cne 'D7B70D8BAA86ABAB8FCC9C659E737642D75E84DC73D04ADB3101590D581360A3') { throw 'Unexpected cached offline binary' }
           $reports = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/frontend-receipts").FullName
           foreach ($attempt in 1,2) {
             $receipt = & ./scripts/release/verify-embedded-frontend.ps1 -Executable $exe -ExpectedSha256 $hash -EvidenceRoot $reports -TimeoutSeconds 120 | ConvertFrom-Json
