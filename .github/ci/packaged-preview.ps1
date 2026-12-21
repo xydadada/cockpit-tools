@@ -123,6 +123,18 @@ function Send-FixturePaste([object]$field,[string]$value,[bool]$replace=$true) {
     if($replace){[Windows.Forms.SendKeys]::SendWait('^a');Start-Sleep -Milliseconds 150}
     if(!$field.Current.HasKeyboardFocus -or [PreviewKeyboard]::GetForegroundWindow() -ne $proc.MainWindowHandle){throw 'Foreground changed'}
     [Windows.Forms.SendKeys]::SendWait('^v')
+    # Keep the clipboard stable until WebView2 has received the field change.
+    # Never refocus, paste a second time or log field contents.
+    for($tick=0;$tick -lt 40;$tick++){
+      Start-Sleep -Milliseconds 100
+      try{
+        $actual=$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if($actual.Replace([string][char]13,'').Contains($value.Replace([string][char]13,''))){break}
+        if(!$field.Current.HasKeyboardFocus){break}
+      }catch [Windows.Automation.ElementNotAvailableException]{break}
+      catch [System.Management.Automation.MethodInvocationException]{break}
+    }
+    Write-Host "INPUT paste observation ticks $tick"
     Start-Sleep -Milliseconds 500
   } finally { Set-Clipboard -Value 'offline fixture cleared' }
 }
@@ -511,6 +523,8 @@ foreach($part in 1..$launches){
       if(!$box.Current.HasKeyboardFocus){throw 'Locate did not focus paste box'}
       Send-FixturePaste $box $two $false
       $good=Find-PreviewElement 'Import 2 pending accounts|导入 2 个待授权账号' 'Button'
+      $typed=$box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+      if($typed.Replace([string][char]13,'') -cne ($one+"`n"+$two)){throw 'Single correction did not preserve both rows'}
       if(!$good.Current.IsEnabled){throw 'Correction not accepted'}
       Write-Host 'CLIPBOARD selected and replaced only the conflicting row'
     }
