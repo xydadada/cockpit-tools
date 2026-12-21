@@ -1,0 +1,41 @@
+name: Repeat direct selection of the second distinct account on fresh Windows desktops
+on:
+  push:
+    branches: [codex/preview-repeat-065aca2c]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  repeat:
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [1, 2, 3, 4, 5]
+    env:
+      PREVIEW_SHA256: 'd900537fbee0651b7ec7ece62e8cc626fa4a9fac958b1753366e1e2cd4d829da'
+      PREVIEW_ROUTE: direct
+      PREVIEW_WINDOW: cockpit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the exact preview archive before extraction
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: '17398148324'
+          ARTIFACT_SHA: 'd3a672d483a2da7be794990c7baeabcbfcac7917447e95bcdfda1f5a5502b1ce'
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
+          $archive = Join-Path $env:RUNNER_TEMP preview.zip
+          $env:ARTIFACT_SHA = $env:ARTIFACT_SHA -replace '^sha256:', ''
+          if ($env:ARTIFACT_ID -notmatch '^\d+$' -or $env:ARTIFACT_SHA -notmatch '^[a-f0-9]{64}$') { throw 'Missing build outputs' }
+          gh api "repos/xydadada/cockpit-tools/actions/artifacts/$env:ARTIFACT_ID/zip" > $archive
+          if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ine $env:ARTIFACT_SHA) { throw 'Unexpected preview archive' }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP preview)
+          "Archive SHA-256 verified $env:ARTIFACT_SHA"
+      - name: Verify the selected window with outbound access blocked for the preview and browsers
+        shell: pwsh
+        run: ./.github/ci/packaged-preview.ps1
