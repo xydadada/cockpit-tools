@@ -1,4 +1,4 @@
-name: Windows clipboard import and saved-login editing on real packaged WebView2
+name: Windows bulk import, restart, deduplication and storage checks
 on:
   push:
     branches: [codex/clipboard-edit-9a46dc57]
@@ -13,8 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        window: [cockpit, edge, edge-private]
-        route: [single, saved]
+        window: [cockpit]
+        route: [batch]
     env:
       PREVIEW_SHA256: 'd900537fbee0651b7ec7ece62e8cc626fa4a9fac958b1753366e1e2cd4d829da'
       PREVIEW_ROUTE: ${{ matrix.route }}

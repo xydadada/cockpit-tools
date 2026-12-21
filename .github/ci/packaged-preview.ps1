@@ -49,7 +49,7 @@ foreach($entry in $meta.files.PSObject.Properties) {
 $isolated=Join-Path $env:RUNNER_TEMP ('ui-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $isolated
 $route=$env:PREVIEW_ROUTE
-if($route -notin 'recent','direct','setup','search','editor','single','saved'){throw 'Unexpected route'}
+if($route -notin 'recent','direct','setup','search','editor','single','saved','batch'){throw 'Unexpected route'}
 $mode=$env:PREVIEW_WINDOW
 if($mode -notin 'cockpit','edge','edge-private'){throw 'Unexpected test'}
 $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
@@ -335,7 +335,7 @@ if($route -eq 'setup'){
   Confirm-Checkpoint 'no existing browser host registrations for Cockpit'
   Test-ExtensionConnection 'missing'
 }
-$launches=switch($route){'search'{2} 'editor'{3} default{1}}
+$launches=switch($route){'batch'{2} 'search'{2} 'editor'{3} default{1}}
 foreach($part in 1..$launches){
   $step="launch $part"
   $script:window=$null
@@ -407,6 +407,47 @@ foreach($part in 1..$launches){
     }
     $step="locate input $part"
     $box=Find-PreviewElement '(Paste one account|email----|每行|邮箱----|固定.*密钥)' 'Edit|Document'
+    if($route -eq 'batch'){
+      $step="batch clipboard import $part"
+      $count=49+$part
+      $numbers=if($part -eq 1){1..50}else{51..1}
+      $rows=@($numbers | ForEach-Object {
+        'qa+{0:D3}@example.invalid----offline-bulk-pass-{0:D3}%!----JBSWY3DPEHPK3PXP' -f $_
+      })
+      $rows+=@($rows[0],$rows[24],$rows[-1])
+      Send-FixturePaste $box ($rows -join ([Environment]::NewLine+[Environment]::NewLine))
+      $btn=Find-PreviewElement "Import $count pending accounts|导入 $count 个待授权账号" 'Button'
+      if(!$btn.Current.IsEnabled){throw 'Deduplication did not allow save'}
+      Confirm-Checkpoint "batch $part deduplicated three repeated rows and skipped blank lines"
+      $step="save $count distinct pasted rows"
+      $watch=[Diagnostics.Stopwatch]::StartNew()
+      Invoke-PreviewElement $btn
+      $null=Find-PreviewElement 'Recently saved accounts|刚保存的账号' 'ComboBox' 200
+      Write-Host "BATCH saved and ready to choose after $($watch.ElapsedMilliseconds) ms on this runner"
+      $records=(Read-RecordSet $count).Split(',')
+      if($part -eq 1){$baseline=$records}
+      elseif(@($baseline | Where-Object {$_ -cnotin $records}).Count -or @($records | Where-Object {$_ -cnotin $baseline}).Count -ne 1){throw 'Existing records were lost or replaced'}
+      if((Get-LaunchButton '^(在 Cockpit 中登录|Sign in with Cockpit)$').Current.IsEnabled){throw 'Implicit selection'}
+      Confirm-Checkpoint "$count encrypted records and no implicit choice after batch $part"
+      $step="search aliases after batch $part"
+      Invoke-PreviewElement (Find-PreviewElement '^OAuth (Authorization|授权)$' 'Button')
+      $null=Find-PreviewElement '^(选择浏览器|Choose a browser)$' 'Button'
+      Start-Sleep -Milliseconds 800
+      foreach($num in @(1,25,50,$count) | Select-Object -Unique){
+        $field=Find-PreviewElement 'Pending account|待授权账号|Enter an email or search' 'ComboBox'
+        $term='qa+{0:D3}' -f $num
+        Send-FixturePaste $field $term
+        $list=Find-PreviewElement '选择一个账号登录|Choose an account to sign in' 'ControlType.List$'
+        $hits=@($list.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | Where-Object {
+          $_.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem
+        })
+        if($hits.Count -ne 1){throw 'Ambiguous alias search'}
+        $name=$hits[0].Current.Name
+        if(!$name.Contains($term+'@example.invalid') -and !$name.Contains('qa***'+$term[-1]+'@e***e.invalid')){throw 'Unexpected search result'}
+      }
+      Confirm-Checkpoint "alias searches resolve one matching row at the start, middle and end of batch $part"
+      continue
+    }
     if($route -in 'single','saved'){
       $step='single row via Windows clipboard'
       $paste=$two.Replace('offline-second-qa','offline-second-qa!#%*--')+[Environment]::NewLine
@@ -744,7 +785,21 @@ if($route -eq 'setup'){
   if(Test-Path -LiteralPath $details){if(@(Get-ChildItem -LiteralPath $details -Filter '*.json').Count){throw 'Not an empty preview'}}
   Confirm-Checkpoint 'no accounts imported during setup and no InPrivate permission granted'
 }
-$expectedChecks=@{single=7;saved=7;editor=28;search=21;direct=10;recent=10;setup=10}
+if($route -eq 'batch'){
+  if(!$proc.HasExited){throw 'Preview did not stop'}
+  $index=Join-Path $data 'codex_accounts.sqlite'
+  $scan=@(Get-ChildItem -LiteralPath $data -Recurse -File | Where-Object {$_.Extension -in '.json','.log','.sqlite','.sqlite-wal','.sqlite-shm','.bak','.txt'})
+  if(!($scan.FullName -contains $index) -or $scan.Count -lt 52){throw 'Missing index or details'}
+  foreach($file in $scan){
+    $bytes=[IO.File]::ReadAllBytes($file.FullName)
+    foreach($format in @([Text.Encoding]::UTF8,[Text.Encoding]::Unicode)){
+      $text=$format.GetString($bytes)
+      if($text.Contains('offline-bulk-pass-') -or $text.Contains('JBSWY3DPEHPK3PXP')){throw 'Unprotected fixture material found'}
+    }
+  }
+  Confirm-Checkpoint "no plaintext fixture password or key found in $($scan.Count) data files including SQLite and JSON"
+}
+$expectedChecks=@{batch=9;single=7;saved=7;editor=28;search=21;direct=10;recent=10;setup=10}
 if($route -eq 'editor' -and (Read-RecordSet) -cne $original){throw 'Record identities changed after restart'}
 if($checks -ne $expectedChecks[$route]){throw 'A required step was skipped'}
 "Complete: $checks checks. Only synthetic records, no external sign-in or token exchange."
