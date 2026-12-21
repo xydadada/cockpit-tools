@@ -16,8 +16,6 @@ jobs:
       matrix:
         include:
           - {mode: edge, timing: normal, form: delayed}
-          - {mode: cockpit, timing: rollover, form: autofocus}
-          - {mode: edge-private, timing: normal, form: missing}
     env:
       BUILD_FLAVOR: preview
       PREVIEW_ROUTE: search

@@ -812,9 +812,21 @@ foreach($part in 1..$launches){
           $step='return to verified minimized launch window'
           if($browser.HasExited -or $frame.Current.ProcessId -ne $browser.Id){throw 'Lost browser window'}
           if(![PreviewKeyboard]::ShowWindowAsync($edgeWindow,9)){throw 'Restore request failed'}
+          Start-Sleep -Milliseconds 500
+          if([PreviewKeyboard]::IsIconic($edgeWindow)){throw 'Restore did not unminimize Edge'}
+          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){
+            # The runner cannot force another process to the foreground. Move the
+            # foreground preview out of the way and activate the owned Edge window.
+            if([PreviewKeyboard]::GetForegroundWindow() -eq $desktop){
+              $null=[PreviewKeyboard]::ShowWindowAsync($desktop,6)
+              Start-Sleep -Milliseconds 450
+            }
+            if($frame.Current.ProcessId -ne $browser.Id -or $browser.HasExited){throw 'Browser changed during restore'}
+            $shell=New-Object -ComObject WScript.Shell
+            $null=$shell.AppActivate([int]$browser.Id)
+          }
           for($m=0;$m -lt 30;$m++){
             if(![PreviewKeyboard]::IsIconic($edgeWindow) -and [PreviewKeyboard]::GetForegroundWindow() -eq $edgeWindow){break}
-            $null=[PreviewKeyboard]::SetForegroundWindow($edgeWindow)
             Start-Sleep -Milliseconds 150
           }
           if($m -ge 30){throw 'Edge did not regain foreground'}
