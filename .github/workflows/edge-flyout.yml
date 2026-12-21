@@ -1,0 +1,27 @@
+name: Edge visible tab recovery after browser UI takes focus
+on:
+  push:
+    branches: [codex/edge-flyout-734d0af1]
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [regular, private]
+        overlay: [find, address]
+        repeat: [1, 2]
+    env:
+      QA_MODE: ${{ matrix.mode }}
+      QA_OVERLAY: ${{ matrix.overlay }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify fixed loopback page in an isolated browser with outbound traffic blocked
+        shell: pwsh
+        run: ./.github/ci/edge-flyout.ps1
