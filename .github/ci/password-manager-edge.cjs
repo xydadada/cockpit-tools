@@ -119,6 +119,43 @@ async function verify(){
   const screenshot=await send('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(out,'edge-diagnostic.png'),Buffer.from(screenshot.data,'base64'));
   const version=await (await fetch('http://127.0.0.1:'+port+'/json/version',{redirect:'error'})).json();
+  if(upgrade){
+    // Keep the original browser alive while runtime.reload tears down its own page.
+    const spare=await send('Target.createTarget',{url:'about:blank',background:true});
+    assert(spare.targetId);
+    const rect=(await send('Runtime.evaluate',{returnByValue:true,expression:
+      '(()=>{if(location.href!=='+JSON.stringify(expected)+')return null;const btn=document.getElementById("reload"); if(!btn||btn.hidden||btn.disabled)return null;const r=btn.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()'})).result.value;
+    assert(rect && rect.x>0 && rect.y>0 && rect.y<740 && rect.x<780);
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',...rect,button:'left',clickCount:1});
+    await Promise.race([send('Input.dispatchMouseEvent',{type:'mouseReleased',...rect,button:'left',clickCount:1}).catch(()=>{}),wait(700)]);
+    await wait(1400);
+    const pages=await (await fetch('http://127.0.0.1:'+port+'/json',{redirect:'error'})).json();
+    const tab=pages.find(p=>p.id===spare.targetId && p.type==='page' && p.url==='about:blank');
+    assert(tab && tab.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:'+port+'/devtools/page/'));
+    ws.close();
+    ws=new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
+    ws.onmessage=e=>{
+      const m=JSON.parse(e.data), call=pending.get(m.id);
+      if(!call)return;
+      pending.delete(m.id);
+      m.error?call.reject(Error('Request failed')):call.resolve(m.result);
+    };
+    await send('Page.navigate',{url:expected});
+    let status;
+    for(let i=0;i<80;i++){
+      await wait(150);
+      status=await inspect().catch(()=>null);
+      if(status?.setupComplete)break;
+    }
+    assert.equal(status?.version,'0.2.7');
+    assert.equal(status?.autofill,'on');
+    assert.equal(status?.connection,'on');
+    assert.equal(status?.privateAccess,'off');
+    assert(!status.reloadVisible && status.label);
+    receipt.upgradeChecked=true;
+    console.log('Confirmed worker and host ready at 0.2.7 after in-browser reload, with private access unchanged');
+  }
   receipt.browser=version.Browser;receipt.checked=true;
 }
 const timer=setTimeout(()=>{child.kill();process.exit(2)},55000);
