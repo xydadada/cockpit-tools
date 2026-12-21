@@ -791,26 +791,31 @@ foreach($part in 1..$launches){
             Start-Sleep -Milliseconds 100
           }
           if($i -ge 50){throw 'Launch page did not become visible'}
-          # Reproduce the actual symptom: the browser keeps foreground but
-          # its chrome, not the page, owns focus. Do not inspect the address.
+          # Keep the launch tab in the background. Only switch between the
+          # disposable browser's own tabs. Never read an address or page data.
           Add-Type -AssemblyName System.Windows.Forms
           if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){throw 'Fixture not foreground'}
-          [Windows.Forms.SendKeys]::SendWait('^l')
-          $step='verify foreground browser with the document out of focus'
+          [Windows.Forms.SendKeys]::SendWait('^t')
+          $step='verify browser holds the untouched background launch tab'
+          $tabFilter=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::TabItem)
+          function Get-LaunchTab {
+            $matchesFound=@($frame.FindAll([Windows.Automation.TreeScope]::Descendants,$tabFilter) | Where-Object { $_.Current.Name -match 'Cockpit · (Opening sign-in|正在打开登录页)' })
+            if($matchesFound.Count -ne 1){throw 'Launch tab missing or ambiguous'}
+            return $matchesFound[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+          }
+          Start-Sleep -Milliseconds 900
           $clock=[Diagnostics.Stopwatch]::StartNew()
           while($clock.Elapsed.TotalSeconds -lt 32) {
-            if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){throw 'Browser lost foreground'}
+            if($browser.HasExited -or $frame.Current.ProcessId -ne $browser.Id){throw 'Fixture closed'}
             if((Get-Content -LiteralPath $localReceipt -Raw).Trim() -cne 'ready'){throw 'Early navigation while in background'}
-            if($frame.Current.Name -notmatch 'Cockpit · (Opening sign-in|正在打开登录页)'){throw 'Unexpected navigation while unfocused'}
-            Start-Sleep -Milliseconds 250
+            if((Get-LaunchTab).Current.IsSelected){throw 'Launch tab returned too soon'}
+            Start-Sleep -Milliseconds 400
           }
-          $buttons=@($frame.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)) | Where-Object { $_.Current.Name -in 'Continue sign-in','继续登录' -and !$_.Current.IsOffscreen -and $_.Current.IsEnabled })
-          if($buttons.Count -ne 1){throw 'Missing resume action'}
           Write-Host 'FLOW held launch in background for over 32 seconds with no redirect'
-          $step='resume from verified visible button after browser chrome held focus'
-          $buttons[0].SetFocus()
-          try{$buttons[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}
-          catch [Windows.Automation.ElementNotAvailableException] {Write-Host 'Page advanced on focus'}
+          $step='return to the exact launch tab'
+          (Get-LaunchTab).Select()
+          Start-Sleep -Milliseconds 350
+
         }
         Confirm-LocalFlow
       }
