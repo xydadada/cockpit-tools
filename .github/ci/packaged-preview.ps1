@@ -48,8 +48,6 @@ public static class PreviewKeyboard {
     public IntPtr active, focus, capture, menu, move, caret;
     public int left, top, right, bottom;
   }
-  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr handle, int command);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
   [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
@@ -783,8 +781,6 @@ foreach($part in 1..$launches){
         if($mode -eq 'edge' -and $env:PREVIEW_FORM -eq 'delayed'){
           $step='verify 32 seconds out of focus before the first redirect'
           $browser=$script:fixtureBrowser
-          $desktop=[IntPtr]$script:window.Current.NativeWindowHandle
-          if($script:window.Current.ProcessId -ne $proc.Id -or !$desktop){throw 'Preview window missing'}
           $browser.Refresh()
           if($browser.HasExited -or $browser.Path -ine $edge){throw 'Browser lost'}
           $edgeWindow=$browser.MainWindowHandle
@@ -795,41 +791,26 @@ foreach($part in 1..$launches){
             Start-Sleep -Milliseconds 100
           }
           if($i -ge 50){throw 'Launch page did not become visible'}
-          # Minimize only the isolated Edge window whose title and owner were checked.
-          if(![PreviewKeyboard]::ShowWindowAsync($edgeWindow,6)){throw 'Minimize request failed'}
-          for($m=0;$m -lt 30;$m++){
-            if([PreviewKeyboard]::IsIconic($edgeWindow)){break}
-            Start-Sleep -Milliseconds 100
-          }
-          if($m -ge 30){throw 'Window did not minimize'}
+          # Reproduce the actual symptom: the browser keeps foreground but
+          # its chrome, not the page, owns focus. Do not inspect the address.
+          Add-Type -AssemblyName System.Windows.Forms
+          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){throw 'Fixture not foreground'}
+          [Windows.Forms.SendKeys]::SendWait('^l')
+          $step='verify foreground browser with the document out of focus'
           $clock=[Diagnostics.Stopwatch]::StartNew()
           while($clock.Elapsed.TotalSeconds -lt 32) {
-            if(![PreviewKeyboard]::IsIconic($edgeWindow) -or [PreviewKeyboard]::GetForegroundWindow() -eq $edgeWindow){throw 'Edge did not stay minimized'}
+            if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){throw 'Browser lost foreground'}
             if((Get-Content -LiteralPath $localReceipt -Raw).Trim() -cne 'ready'){throw 'Early navigation while in background'}
+            if($frame.Current.Name -notmatch 'Cockpit · (Opening sign-in|正在打开登录页)'){throw 'Unexpected navigation while unfocused'}
             Start-Sleep -Milliseconds 250
           }
+          $buttons=@($frame.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)) | Where-Object { $_.Current.Name -in 'Continue sign-in','继续登录' -and !$_.Current.IsOffscreen -and $_.Current.IsEnabled })
+          if($buttons.Count -ne 1){throw 'Missing resume action'}
           Write-Host 'FLOW held launch in background for over 32 seconds with no redirect'
-          $step='return to verified minimized launch window'
-          if($browser.HasExited -or $frame.Current.ProcessId -ne $browser.Id){throw 'Lost browser window'}
-          if(![PreviewKeyboard]::ShowWindowAsync($edgeWindow,9)){throw 'Restore request failed'}
-          Start-Sleep -Milliseconds 500
-          if([PreviewKeyboard]::IsIconic($edgeWindow)){throw 'Restore did not unminimize Edge'}
-          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){
-            # The runner cannot force another process to the foreground. Move the
-            # foreground preview out of the way and activate the owned Edge window.
-            if([PreviewKeyboard]::GetForegroundWindow() -eq $desktop){
-              $null=[PreviewKeyboard]::ShowWindowAsync($desktop,6)
-              Start-Sleep -Milliseconds 450
-            }
-            if($frame.Current.ProcessId -ne $browser.Id -or $browser.HasExited){throw 'Browser changed during restore'}
-            $shell=New-Object -ComObject WScript.Shell
-            $null=$shell.AppActivate([int]$browser.Id)
-          }
-          for($m=0;$m -lt 30;$m++){
-            if(![PreviewKeyboard]::IsIconic($edgeWindow) -and [PreviewKeyboard]::GetForegroundWindow() -eq $edgeWindow){break}
-            Start-Sleep -Milliseconds 150
-          }
-          if($m -ge 30){throw 'Edge did not regain foreground'}
+          $step='resume from verified visible button after browser chrome held focus'
+          $buttons[0].SetFocus()
+          try{$buttons[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}
+          catch [Windows.Automation.ElementNotAvailableException] {Write-Host 'Page advanced on focus'}
         }
         Confirm-LocalFlow
       }
