@@ -776,6 +776,9 @@ foreach($part in 1..$launches){
         }
         $prior=@{}
         foreach($f in (Get-ChildItem -LiteralPath $details -Filter '*.json' -File)){$prior[$f.Name]=(Get-FileHash -LiteralPath $f.FullName).Hash}
+        if($mode -eq 'edge' -and $env:PREVIEW_FORM -eq 'delayed'){
+          Write-Host 'Begin background launch check'
+        }
         Invoke-PreviewElement (Get-LaunchButton $label)
         Confirm-Window $mode
         if($mode -eq 'edge' -and $env:PREVIEW_FORM -eq 'delayed'){
@@ -793,9 +796,17 @@ foreach($part in 1..$launches){
           if($i -ge 50){throw 'Launch page did not become visible'}
           # Keep the launch tab in the background. Only switch between the
           # disposable browser's own tabs. Never read an address or page data.
-          Add-Type -AssemblyName System.Windows.Forms
-          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){throw 'Fixture not foreground'}
-          [Windows.Forms.SendKeys]::SendWait('^t')
+          $step='open a blank tab next to the verified offline launch'
+          if($browser.HasExited -or $browser.Path -ine $edge -or !$env:FIXTURE_PROFILE -or
+             !(Test-Path -LiteralPath $env:FIXTURE_PROFILE -PathType Container)){throw 'No fixture profile'}
+          $blank=[Diagnostics.ProcessStartInfo]::new($edge)
+          $blank.UseShellExecute=$false
+          $blank.ArgumentList.Add("--user-data-dir=$env:FIXTURE_PROFILE")
+          $blank.ArgumentList.Add('--no-first-run')
+          $blank.ArgumentList.Add('--disable-background-networking')
+          $blank.ArgumentList.Add('about:blank')
+          $blankProcess=[Diagnostics.Process]::Start($blank)
+          if(!$blankProcess.WaitForExit(4000) -or $blankProcess.ExitCode -ne 0){throw 'Did not reuse the disposable Edge instance'}
           $step='verify browser holds the untouched background launch tab'
           $tabFilter=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::TabItem)
           function Get-LaunchTab {
@@ -813,7 +824,9 @@ foreach($part in 1..$launches){
           }
           Write-Host 'FLOW held launch in background for over 32 seconds with no redirect'
           $step='return to the exact launch tab'
-          (Get-LaunchTab).Select()
+          $tab=Get-LaunchTab
+          $tab.Select()
+          Write-Host 'FLOW selected the original tab again'
           Start-Sleep -Milliseconds 350
 
         }
