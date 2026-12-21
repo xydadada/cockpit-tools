@@ -48,6 +48,8 @@ public static class PreviewKeyboard {
     public IntPtr active, focus, capture, menu, move, caret;
     public int left, top, right, bottom;
   }
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr handle, int command);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
   [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
@@ -793,18 +795,29 @@ foreach($part in 1..$launches){
             Start-Sleep -Milliseconds 100
           }
           if($i -ge 50){throw 'Launch page did not become visible'}
-          $null=[PreviewKeyboard]::SetForegroundWindow($desktop)
-          if([PreviewKeyboard]::GetForegroundWindow() -ne $desktop){$script:window.SetFocus()}
-          Start-Sleep -Milliseconds 400
+          # Minimize only the isolated Edge window whose title and owner were checked.
+          if(![PreviewKeyboard]::ShowWindowAsync($edgeWindow,6)){throw 'Minimize request failed'}
+          for($m=0;$m -lt 30;$m++){
+            if([PreviewKeyboard]::IsIconic($edgeWindow)){break}
+            Start-Sleep -Milliseconds 100
+          }
+          if($m -ge 30){throw 'Window did not minimize'}
           $clock=[Diagnostics.Stopwatch]::StartNew()
           while($clock.Elapsed.TotalSeconds -lt 32) {
-            if([PreviewKeyboard]::GetForegroundWindow() -ne $desktop){throw 'Focus did not stay on Cockpit'}
+            if(![PreviewKeyboard]::IsIconic($edgeWindow) -or [PreviewKeyboard]::GetForegroundWindow() -eq $edgeWindow){throw 'Edge did not stay minimized'}
             if((Get-Content -LiteralPath $localReceipt -Raw).Trim() -cne 'ready'){throw 'Early navigation while in background'}
             Start-Sleep -Milliseconds 250
           }
           Write-Host 'FLOW held launch in background for over 32 seconds with no redirect'
-          $null=[PreviewKeyboard]::SetForegroundWindow($edgeWindow)
-          if([PreviewKeyboard]::GetForegroundWindow() -ne $edgeWindow){$frame.SetFocus()}
+          $step='return to verified minimized launch window'
+          if($browser.HasExited -or $frame.Current.ProcessId -ne $browser.Id){throw 'Lost browser window'}
+          if(![PreviewKeyboard]::ShowWindowAsync($edgeWindow,9)){throw 'Restore request failed'}
+          for($m=0;$m -lt 30;$m++){
+            if(![PreviewKeyboard]::IsIconic($edgeWindow) -and [PreviewKeyboard]::GetForegroundWindow() -eq $edgeWindow){break}
+            $null=[PreviewKeyboard]::SetForegroundWindow($edgeWindow)
+            Start-Sleep -Milliseconds 150
+          }
+          if($m -ge 30){throw 'Edge did not regain foreground'}
         }
         Confirm-LocalFlow
       }
