@@ -14,12 +14,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {window: cockpit, route: direct, entry: main, trial: 1}
-          - {window: cockpit, route: direct, entry: main, trial: 2}
-          - {window: cockpit, route: direct, entry: main, trial: 3}
-          - {window: cockpit, route: recent, entry: token, trial: 1}
-          - {window: cockpit, route: recent, entry: token, trial: 2}
-          - {window: cockpit, route: recent, entry: token, trial: 3}
+          - {window: cockpit, route: batch, entry: bulk}
+          - {window: cockpit, route: editor, entry: main}
+          - {window: cockpit, route: direct, entry: main}
+          - {window: cockpit, route: recent, entry: main}
+          - {window: cockpit, route: direct, entry: oauth}
+          - {window: cockpit, route: recent, entry: oauth}
+          - {window: cockpit, route: direct, entry: token}
+          - {window: cockpit, route: recent, entry: token}
+          - {window: cockpit, route: single, entry: main}
+          - {window: cockpit, route: saved, entry: main}
+          - {window: edge, route: single, entry: main}
+          - {window: edge, route: saved, entry: main}
+          - {window: edge-private, route: single, entry: main}
+          - {window: edge-private, route: saved, entry: main}
     env:
       PREVIEW_SHA256: '1b6297c9f7a753935f514c695baeb274e007350eda92777b8f9ae90021697836'
       PREVIEW_ENTRY: ${{ matrix.entry }}

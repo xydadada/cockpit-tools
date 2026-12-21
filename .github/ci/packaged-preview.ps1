@@ -115,7 +115,7 @@ function Set-PreviewInput([object]$item,[string]$text) {
 # Test only the hosted offline fixture. No clipboard reads and no real data.
 function Send-FixturePaste([object]$field,[string]$value,[bool]$replace=$true) {
   if($proc.Path -ine $exe -or $proc.HasExited -or $script:window.Current.ProcessId -ne $proc.Id -or !$field.Current.IsEnabled){throw 'Preview owner lost'}
-  $field.SetFocus()
+  if(!$field.Current.HasKeyboardFocus){$field.SetFocus()}
   Start-Sleep -Milliseconds 250
   if(!$field.Current.HasKeyboardFocus -or [PreviewKeyboard]::GetForegroundWindow() -ne $proc.MainWindowHandle){throw 'Preview field is not in the foreground'}
   Set-Clipboard -Value $value
@@ -367,7 +367,22 @@ foreach($part in 1..$launches){
     $nav='^\s*Codex(?:\s+Codex)?\s*$'
     $expand='^(Expand sidebar|展开侧边栏)$'
     $more='^(More Platforms|更多平台)$'
-    $null=Find-PreviewElement "($nav|$expand|$more|^(Collapse sidebar|收起侧边栏)$)" 'Button' 75
+    # WebView2 can replace the initial window before exposing its UIA tree.
+    # Bind to the owned top-level window again, without restarting the app.
+    for($readyTry=0;$readyTry -lt 120;$readyTry++){
+      $proc.Refresh()
+      if($proc.HasExited -or $proc.Path -ine $exe){throw 'Process disappeared'}
+      $main=$proc.MainWindowHandle
+      if($main -eq [IntPtr]::Zero){Start-Sleep -Milliseconds 300;continue}
+      try{
+        $script:window=[Windows.Automation.AutomationElement]::FromHandle($main)
+        if($script:window.Current.ProcessId -ne $proc.Id){throw 'Unexpected owner'}
+        if($readyTry%12 -eq 0){$null=[PreviewKeyboard]::SetForegroundWindow($main)}
+        if(Find-PreviewElement "($nav|$expand|$more|^(Collapse sidebar|收起侧边栏)$)" 'Button' 1){break}
+      }catch [Windows.Automation.ElementNotAvailableException] {Start-Sleep -Milliseconds 300}
+    }
+    if($readyTry -ge 120){throw 'WebView not ready'}
+    Write-Host "INPUT ready after $readyTry polls"
     $null=[PreviewKeyboard]::SetForegroundWindow($proc.MainWindowHandle)
     # Wait for initial navigation and the main toolbar to settle.
     Start-Sleep -Milliseconds 2200
