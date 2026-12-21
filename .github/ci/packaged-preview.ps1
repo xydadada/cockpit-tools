@@ -49,7 +49,7 @@ foreach($entry in $meta.files.PSObject.Properties) {
 $isolated=Join-Path $env:RUNNER_TEMP ('ui-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $isolated
 $route=$env:PREVIEW_ROUTE
-if($route -notin 'recent','direct','setup','search','editor'){throw 'Unexpected route'}
+if($route -notin 'recent','direct','setup','search','editor','single','saved'){throw 'Unexpected route'}
 $mode=$env:PREVIEW_WINDOW
 if($mode -notin 'cockpit','edge','edge-private'){throw 'Unexpected test'}
 $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
@@ -215,9 +215,9 @@ function Select-PreviewOption([object]$option){
   $action.Invoke()
   Start-Sleep -Milliseconds 470
 }
-function Read-RecordSet {
+function Read-RecordSet([int]$expected=2) {
   $files=@(Get-ChildItem -LiteralPath $details -Filter '*.json' -File)
-  if ($files.Count -ne 2 -or !(Test-Path -LiteralPath (Join-Path $data 'codex_accounts.sqlite'))){throw 'Expected two records'}
+  if ($files.Count -ne $expected -or !(Test-Path -LiteralPath (Join-Path $data 'codex_accounts.sqlite'))){throw 'Unexpected number of saved records'}
   foreach ($entry in $files) {
     $body=[IO.File]::ReadAllText($entry.FullName)
     if(!$body.Contains('ciphertext') -or $body -match 'fixture-edited-v2|GAYTEMZUGU3DOOBZGAYTEMZUGU3DOOBZ|offline-first-qa|offline-second-qa|JBSWY3DPEHPK3PXP|GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ') {throw 'Expected encrypted record'}
@@ -407,6 +407,51 @@ foreach($part in 1..$launches){
     }
     $step="locate input $part"
     $box=Find-PreviewElement '(Paste one account|email----|每行|邮箱----|固定.*密钥)' 'Edit|Document'
+    if($route -in 'single','saved'){
+      $step='single row via Windows clipboard'
+      $paste=$two.Replace('offline-second-qa','offline-second-qa!#%*--')+[Environment]::NewLine
+      Send-FixturePaste $box $paste
+      $singleButton='^(导入并打开登录页|Import and open sign-in)$'
+      $saveButton='^(仅保存，稍后登录|Save without signing in)$'
+      $null=Find-PreviewElement $singleButton 'Button'
+      $null=Find-PreviewElement $saveButton 'Button'
+      $null=Find-PreviewElement '^(Account for this sign-in|本次登录账号)$'
+      if(Find-PreviewElement '保存后授权哪个账号|Account to authorize after saving' 'ComboBox' 1){throw 'Unexpected extra choice'}
+      Confirm-Checkpoint 'one row with punctuation, trailing dashes and CRLF offers both actions'
+      $step='clear and re-paste'
+      Invoke-PreviewElement (Find-PreviewElement '^(Clear|清空|清除)$' 'Button')
+      if($box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Length -or (Find-PreviewElement $singleButton 'Button' 1)){throw 'Clear retained input or selection'}
+      Send-FixturePaste $box $paste
+      $null=Find-PreviewElement $singleButton 'Button'
+      Confirm-Checkpoint 'clear removes the text and login action, Ctrl+V restores the choice'
+      $windowLabel='授权窗口|Sign-in window'
+      $moves=@{'cockpit'=0;'edge'=1;'edge-private'=2}
+      $step='pick mode before saving a single row'
+      Move-PreviewChoice $windowLabel $moves[$mode]
+      $caption=$singleButton
+      if($route -eq 'saved'){
+        $step='save only and use the selected recent row'
+        Invoke-PreviewElement (Find-PreviewElement $saveButton 'Button')
+        $null=Find-PreviewElement 'Recently saved accounts|刚保存的账号' 'ComboBox'
+        $savedId=Read-RecordSet 1
+        $caption=if($mode -eq 'cockpit'){'^(在 Cockpit 中登录|Sign in with Cockpit)$'}else{'^(在浏览器中打开|Open in Browser)$'}
+      } elseif((Test-Path -LiteralPath $details) -and @(Get-ChildItem -LiteralPath $details -Filter '*.json').Count){throw 'Unrequested write'}
+      $step='check selected single-row action and no earlier launch'
+      $launch=Get-LaunchButton $caption
+      if(!$launch.Current.IsEnabled -or (Get-Process -Name msedge -ErrorAction SilentlyContinue)){throw 'Unexpected launch or disabled command'}
+      $owned=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$proc.Id)
+      if(@([Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$owned) | Where-Object {$_.Current.Name -ceq 'Codex OAuth'}).Count){throw 'Unrequested local launch'}
+      Confirm-Checkpoint "no login window before confirming $route"
+      $step='launch and verify selected identity'
+      Invoke-PreviewElement $launch
+      Confirm-AccountChoice
+      $key=Read-RecordSet 1
+      if($route -eq 'saved' -and $key -cne $savedId){throw 'Changed record'}
+      Confirm-Checkpoint 'only one encrypted record with expected index, no extra account'
+      $step="check $mode after $route"
+      Confirm-Window $mode
+      continue
+    }
     if($part -eq 1) {
       $step='invalid row'
       Send-FixturePaste $box ($one+"`n`nbirch-ui@example.invalid----incomplete")
@@ -699,7 +744,7 @@ if($route -eq 'setup'){
   if(Test-Path -LiteralPath $details){if(@(Get-ChildItem -LiteralPath $details -Filter '*.json').Count){throw 'Not an empty preview'}}
   Confirm-Checkpoint 'no accounts imported during setup and no InPrivate permission granted'
 }
-$expectedChecks=@{editor=28;search=21;direct=10;recent=10;setup=10}
+$expectedChecks=@{single=7;saved=7;editor=28;search=21;direct=10;recent=10;setup=10}
 if($route -eq 'editor' -and (Read-RecordSet) -cne $original){throw 'Record identities changed after restart'}
 if($checks -ne $expectedChecks[$route]){throw 'A required step was skipped'}
 "Complete: $checks checks. Only synthetic records, no external sign-in or token exchange."

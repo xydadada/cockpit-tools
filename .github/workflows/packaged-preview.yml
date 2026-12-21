@@ -13,13 +13,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        entry: [oauth, token]
-        route: [direct, recent]
+        window: [cockpit, edge, edge-private]
+        route: [single, saved]
     env:
       PREVIEW_SHA256: 'd900537fbee0651b7ec7ece62e8cc626fa4a9fac958b1753366e1e2cd4d829da'
       PREVIEW_ROUTE: ${{ matrix.route }}
-      PREVIEW_ENTRY: ${{ matrix.entry }}
-      PREVIEW_WINDOW: cockpit
+      PREVIEW_WINDOW: ${{ matrix.window }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
