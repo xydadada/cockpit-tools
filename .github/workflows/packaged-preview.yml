@@ -1,4 +1,4 @@
-name: Windows browser chrome focus and launch recovery to offline callback
+name: Windows Edge password-to-MFA transition and one-time recovery
 on:
   push:
     branches: [codex/edge-focus-22561739]
@@ -15,8 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {mode: edge, timing: normal, form: delayed}
-          - {mode: edge-private, timing: normal, form: missing}
+          - {mode: edge, timing: normal, form: stuck}
+          - {mode: edge, timing: rollover, form: stuck}
+          - {mode: edge, timing: normal, form: slow}
     env:
       BUILD_FLAVOR: preview
       PREVIEW_ROUTE: search
@@ -40,6 +41,8 @@ jobs:
           package-manager-cache: false
       - name: Prepare independent test build without the updater or deep links
         run: |
+          git diff --exit-code 22561739 df85f36a -- . ':!extensions/edge/content.js' ':!extensions/edge/auth-worker.mjs' ':!extensions/edge/manifest.json' ':!README.md' ':!tests/edgeWorker.test.ts'
+          if ($LASTEXITCODE) {throw 'Desktop tree changed'}
           node .github/ci/password-manager-preview.cjs prepare
           if ($LASTEXITCODE) { throw 'Unexpected tree' }
           node .github/ci/loopback-build.cjs prepare
@@ -47,7 +50,7 @@ jobs:
         id: pair
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          key: focus-22561739-v1-${{ hashFiles('.github/ci/loopback-build.cjs', '.github/ci/password-manager-preview.cjs') }}
+          key: focus-22561739-v1-201402b58b1a8c2f0ea386cf66bc049503f8b13752ef361e69a084c01eda1c74
           path: |
             target/ci/cockpit-tools.exe
             target/ci/cockpit-cli.exe
@@ -78,7 +81,7 @@ jobs:
         if: steps.pair.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          key: focus-22561739-v1-${{ hashFiles('.github/ci/loopback-build.cjs', '.github/ci/password-manager-preview.cjs') }}
+          key: focus-22561739-v1-201402b58b1a8c2f0ea386cf66bc049503f8b13752ef361e69a084c01eda1c74
           path: |
             target/ci/cockpit-tools.exe
             target/ci/cockpit-cli.exe

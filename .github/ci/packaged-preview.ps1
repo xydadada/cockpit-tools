@@ -71,7 +71,7 @@ $package=Join-Path $env:RUNNER_TEMP 'isolated-preview'
 $exe=Join-Path $package 'cockpit-tools.exe'
 $meta=Get-Content -Raw -LiteralPath (Join-Path $package 'preview.json') | ConvertFrom-Json
 $hash=(Get-FileHash -LiteralPath $exe).Hash
-if ($meta.source -cne '225617390c606e201d3c921815a78db77fee8be9' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $meta.buildRevision -cne $env:GITHUB_SHA -or
+if ($meta.source -cne 'df85f36a550bed44f25bf010568e74c74a3be44f' -or $meta.identifier -cne 'com.jlcodes.cockpit-tools.local-preview' -or $meta.buildRevision -cne $env:GITHUB_SHA -or
     !$meta.testOnly -or !$meta.unsigned -or $env:PREVIEW_SHA256 -notmatch '^[0-9a-f]{64}$' -or $hash -ine $env:PREVIEW_SHA256) { throw 'Bad preview' }
 if ($meta.files.PSObject.Properties.Name.Count -ne 35) { throw 'Incomplete package' }
 foreach($entry in $meta.files.PSObject.Properties) {
@@ -425,6 +425,7 @@ function Confirm-OfflineMenu {
 function Confirm-LocalFlow {
   $script:step='local provider'
   $sequence=@('ready','selected','show-email','continue-email','matched-email','show-password','continue-password','matched-password','show-totp')
+  if($env:PREVIEW_FORM -in 'stuck','slow'){$sequence=$sequence[0..6]+@('transition')+$sequence[7..8]}
   if($env:PREVIEW_FORM -in 'hinted','paste'){$sequence=$sequence[0..1]+$sequence[5..8]}
   if($env:PREVIEW_FORM -eq 'paste'){$sequence=$sequence[0..3]+@('verified-paste')+$sequence[4..5]}
   if($env:PREVIEW_TIMING -eq 'rollover'){$sequence+=@('late-presented','fresh-period')}
@@ -465,6 +466,28 @@ function Confirm-LocalFlow {
     while($seen -lt $rows.Count){
       if($seen -ge $sequence.Count -or $rows[$seen] -cne $sequence[$seen]){throw 'Out-of-order provider step'}
       Write-Host "FLOW $seen $($sequence[$seen])"
+      if($rows[$seen] -eq 'transition' -and $env:PREVIEW_FORM -eq 'stuck'){
+        $script:step='delayed verification recovery button'
+        $browser=$script:fixtureBrowser
+        $browser.Refresh()
+        $handle=$browser.MainWindowHandle
+        $frame=[Windows.Automation.AutomationElement]::FromHandle($handle)
+        if($browser.HasExited -or $browser.Path -ine $edge -or $frame.Current.ProcessId -ne $browser.Id -or $frame.Current.Name -notmatch '查看你的身份验证器应用'){throw 'Unexpected browser title'}
+        $buttons=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        for($attempt=0;$attempt -lt 105;$attempt++){
+          $items=@($frame.FindAll([Windows.Automation.TreeScope]::Descendants,$buttons)|Where-Object {$_.Current.Name -match '^Cockpit · (Reopen verification page|重新打开验证页)$' -and !$_.Current.IsOffscreen})
+          if($items.Count -eq 1){break}
+          Start-Sleep -Milliseconds 190
+        }
+        if($items.Count -ne 1 -or $watch.Elapsed.TotalSeconds -lt 10){throw 'Missing or premature recovery control'}
+        $pt=$items[0].GetClickablePoint()
+        $hit=[Windows.Automation.AutomationElement]::FromPoint($pt)
+        if(!$hit.Equals($items[0]) -or !$items[0].Current.IsEnabled -or [PreviewKeyboard]::GetForegroundWindow() -ne $handle){throw 'Unconfirmed recovery target'}
+        if(![PreviewKeyboard]::ClickOffline($handle,$browser.Id,[int]$pt.X,[int]$pt.Y)){throw 'Recovery click failed'}
+        Write-Host 'MFA verified visible recovery button after stalled password form and clicked once'
+        $script:step='wait for a fresh challenge document'
+      }
       if($env:PREVIEW_FORM -eq 'paste' -and $rows[$seen] -eq 'continue-password'){Confirm-OfflineMenu}
       elseif($rows[$seen] -eq 'verified-paste'){Invoke-OfflineContinue 'password'}
       elseif($rows[$seen] -match '^continue-(start|email|password|totp)$'){Invoke-OfflineContinue $Matches[1]}

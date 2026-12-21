@@ -53,7 +53,18 @@ window.addEventListener("unhandledrejection", fail);
 next.onclick = event => {
   if (!event.isTrusted || !verified) return fail('events');
   if (!document.hasFocus() || document.hidden) return fail(document.hidden?'hidden':'blurred');
-  location.assign(__NEXT__);
+  const scenario=__STALL__;
+  const target=__NEXT__;
+  if(scenario==='stuck'||scenario==='slow'){
+    history.pushState(null,'',target);
+    document.title='查看你的身份验证器应用';
+    next.disabled=input.disabled=true;
+    next.textContent='Loading…';
+    fetch('/stalled',{redirect:'error'}).catch(fail);
+    if(scenario==='slow')setTimeout(()=>location.replace(target),4200);
+    return;
+  }
+  location.assign(target);
 };
 async function currentCode() {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("12345678901234567890"),

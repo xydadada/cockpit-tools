@@ -14,7 +14,7 @@ assert.equal(env.GITHUB_REF,'refs/heads/codex/edge-focus-22561739');
 assert.equal(env.GITHUB_EVENT_NAME,'push');
 assert(['cockpit','edge','edge-private'].includes(env.PREVIEW_WINDOW));
 assert(['normal','rollover'].includes(env.PREVIEW_TIMING));
-assert(['plain','autofocus','landing','delayed','missing','hinted','paste'].includes(env.PREVIEW_FORM));
+assert(['plain','autofocus','landing','delayed','missing','hinted','paste','slow','stuck'].includes(env.PREVIEW_FORM));
 const hinted = ['hinted','paste'].includes(env.PREVIEW_FORM);
 const late = env.PREVIEW_TIMING === 'rollover';
 let presented, confirmed = false;
@@ -37,7 +37,7 @@ const steps=[
   ['/log-in/password',address+'<input type="password" autocomplete="current-password">','password'],
   ['/mfa-challenge/'+crypto.randomBytes(16).toString('hex'),address+'<p>\u67e5\u770b\u4f60\u7684\u8eab\u4efd\u9a8c\u8bc1\u5668\u5e94\u7528</p>'+ '<input style="width:32px" name="totp" inputmode="numeric" maxlength="1">'.repeat(6)+'','totp'],
 ];
-let cursor=-1, launch, redirect, callback;
+let cursor=-1, launch, redirect, callback, waitingAt;
 const servers=[];
 const trace=label=>fs.appendFileSync(path.join(env.RUNNER_TEMP,'offline-ui-events.txt'),label+'\n');
 function fail(error) {
@@ -119,6 +119,13 @@ Promise.all([
     if (req.url === '/verified-paste' && req.method==='GET' && env.PREVIEW_FORM==='paste' && cursor===2) {
       mark('verified-paste');res.writeHead(204).end();return;
     }
+    if (req.url==='/stalled' && req.method==='GET') {
+      assert.equal(cursor,2);
+      assert(!waitingAt);
+      waitingAt=Date.now();
+      mark('transition');
+      res.writeHead(204).end();return;
+    }
     const event = /^\/test-state\/(email|password|totp)-(focused|blurred|hidden|wrong|events|error|submitted|expired|ready)-(filled|blank)$/.exec(req.url);
     if(event && req.method==='GET'){
       trace(event.slice(1).join('-'));
@@ -142,6 +149,13 @@ Promise.all([
       const [route,field,label]=steps[cursor];
       assert.equal(req.method,'GET');
       assert.equal(req.url,route+'?local='+challenge);
+      if(label==='totp' && ['slow','stuck'].includes(env.PREVIEW_FORM)){
+        const delta=Date.now()-waitingAt;
+        assert(delta>= (env.PREVIEW_FORM==='slow'?3900:11900));
+        assert.equal(req.headers['sec-fetch-dest'],'document');
+        assert.equal(req.headers['sec-fetch-site'],'same-origin');
+        trace('verified-unique-challenge-get');
+      }
       if(cursor && !(hinted && cursor===1)) mark('matched-'+steps[cursor-1][2]);
       mark('show-'+label);
       cursor++;
@@ -160,7 +174,7 @@ Promise.all([
           mark('late-presented');
         }
       }
-      const page=form.replace('__FIELD__',hinted && label==='password' ?
+      const page=form.replace('__STALL__',JSON.stringify(label==='password'?env.PREVIEW_FORM:null)).replace('__FIELD__',hinted && label==='password' ?
         '<h3>输入密码</h3><div id="account">电子邮件地址 <button type="button">编辑</button></div><label>密码<input type="password" autocomplete="current-password" name="password"></label>' : field)
         .replace('__HINTED__',JSON.stringify(hinted && label==='password'))
         .replace('__PASTE__',JSON.stringify(env.PREVIEW_FORM==='paste' && label==='password')).replace('__NEXT__',JSON.stringify(next))

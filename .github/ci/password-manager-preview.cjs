@@ -22,7 +22,7 @@ if (mode !== 'check') {
   assert.equal(env.GITHUB_REPOSITORY, 'xydadada/cockpit-tools');
   if (env.GITHUB_REF === 'refs/heads/codex/edge-focus-22561739') {
     // The preview UI suite uses a fixed product revision. Only its CI files may differ.
-    source = '225617390c606e201d3c921815a78db77fee8be9';
+    source = 'df85f36a550bed44f25bf010568e74c74a3be44f';
     const git = (...args) => require('node:child_process').execFileSync('git', args, {cwd:root,encoding:'utf8'}).trim();
     assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA);
     assert.equal(git('merge-base', source, 'HEAD'), source);
