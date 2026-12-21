@@ -1,0 +1,56 @@
+name: Windows bulk import, restart, deduplication and storage checks
+on:
+  push:
+    branches: [codex/clipboard-edit-734d0af1]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  repeat:
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {window: cockpit, route: batch, entry: bulk}
+          - {window: cockpit, route: editor, entry: main}
+          - {window: cockpit, route: direct, entry: main}
+          - {window: cockpit, route: recent, entry: main}
+          - {window: cockpit, route: direct, entry: oauth}
+          - {window: cockpit, route: recent, entry: oauth}
+          - {window: cockpit, route: direct, entry: token}
+          - {window: cockpit, route: recent, entry: token}
+          - {window: cockpit, route: single, entry: main}
+          - {window: cockpit, route: saved, entry: main}
+          - {window: edge, route: single, entry: main}
+          - {window: edge, route: saved, entry: main}
+          - {window: edge-private, route: single, entry: main}
+          - {window: edge-private, route: saved, entry: main}
+    env:
+      PREVIEW_SHA256: '1b6297c9f7a753935f514c695baeb274e007350eda92777b8f9ae90021697836'
+      PREVIEW_ENTRY: ${{ matrix.entry }}
+      PREVIEW_ROUTE: ${{ matrix.route }}
+      PREVIEW_WINDOW: ${{ matrix.window }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the exact preview archive before extraction
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: '17410244826'
+          ARTIFACT_SHA: 'fa4416e98dd74c61221e0553894fbaf980eb5df3f5a3f6418539b5af7582b8a3'
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
+          $archive = Join-Path $env:RUNNER_TEMP preview.zip
+          $env:ARTIFACT_SHA = $env:ARTIFACT_SHA -replace '^sha256:', ''
+          if ($env:ARTIFACT_ID -notmatch '^\d+$' -or $env:ARTIFACT_SHA -notmatch '^[a-f0-9]{64}$') { throw 'Missing build outputs' }
+          gh api "repos/xydadada/cockpit-tools/actions/artifacts/$env:ARTIFACT_ID/zip" > $archive
+          if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ine $env:ARTIFACT_SHA) { throw 'Unexpected preview archive' }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP preview)
+          "Archive SHA-256 verified $env:ARTIFACT_SHA"
+      - name: Verify the selected window with outbound access blocked for the preview and browsers
+        shell: pwsh
+        run: ./.github/ci/packaged-preview.ps1
