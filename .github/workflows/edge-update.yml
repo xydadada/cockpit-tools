@@ -1,0 +1,69 @@
+name: Edge unpacked upgrade on Windows
+on:
+  push:
+    branches: [codex/edge-update-ci-9a46dc57]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  upgrade:
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [upgrade, fresh]
+    env:
+      EDGE_TEST: ${{ matrix.test }}
+      BUILD_FLAVOR: preview
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check product tree and run extension tests
+        run: |
+          git diff --exit-code 9a46dc57c49f31afc8ac3838dd472105ba6d947f HEAD -- . ':!.github/ci' ':!.github/workflows/edge-update.yml'
+          if ($LASTEXITCODE) {throw 'Unexpected product changes'}
+          git diff --exit-code 065aca2c 9a46dc57 -- . ':!extensions/edge/manifest.json' ':!extensions/edge/setup.js' ':!README.md' ':!tests/edgeSetup.test.ts'
+          if ($LASTEXITCODE) {throw 'Unexpected binary changes'}
+          node --test tests/edgeLoginFields.test.ts tests/edgeSelection.test.ts tests/edgeSetup.test.ts tests/edgeWorker.test.ts
+      - name: Download the previously tested 1.6.4 preview and verify its digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP preview.zip
+          gh api repos/xydadada/cockpit-tools/actions/artifacts/17398148324/zip > $archive
+          if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ine 'd3a672d483a2da7be794990c7baeabcbfcac7917447e95bcdfda1f5a5502b1ce') {throw 'Wrong archive'}
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP preview)
+      - name: Load extension and check installed Edge against the exact Windows binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted Windows only' }
+          $exe = (Resolve-Path "$env:RUNNER_TEMP/preview/cockpit-tools.exe").Path
+          if ((Get-FileHash -LiteralPath $exe).Hash -ine 'd900537fbee0651b7ec7ece62e8cc626fa4a9fac958b1753366e1e2cd4d829da') {throw 'Binary changed'}
+          $name = if ($env:BUILD_FLAVOR -eq 'preview') { 'tools.cockpit.preview' } else { 'tools.cockpit.edge' }
+          $path = Join-Path $env:RUNNER_TEMP 'host-status-only.json'
+          $config = @{ name=$name; path=$exe; description='Isolated connection test'; type='stdio'; allowed_origins=@('chrome-extension://dmmiammlogakijjligamlkondmoipiab/') }
+          [IO.File]::WriteAllText($path, ($config | ConvertTo-Json -Compress))
+          $parent = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Edge\NativeMessagingHosts')
+          if ($parent.GetSubKeyNames() -contains $name) { throw 'Refusing to overwrite existing registration' }
+          $key = $parent.CreateSubKey($name)
+          try {
+            $key.SetValue('', $path)
+            $key.Flush()
+            node .github/ci/password-manager-edge.cjs
+            if ($LASTEXITCODE) { throw 'Extension connection failed' }
+          } finally {
+            $owned = $key.GetValue('') -ceq $path -and $key.ValueCount -eq 1 -and $key.SubKeyCount -eq 0
+            $key.Dispose()
+            if ($owned) { $parent.DeleteSubKey($name, $true) }
+            $parent.Dispose()
+          }
