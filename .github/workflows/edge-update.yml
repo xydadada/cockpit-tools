@@ -61,6 +61,8 @@ jobs:
             $key.Flush()
             node .github/ci/password-manager-edge.cjs
             if ($LASTEXITCODE) { throw 'Extension connection failed' }
+            $evidence = Get-Content -LiteralPath "$env:RUNNER_TEMP/edge-receipts/edge-diagnostic.json" -Raw | ConvertFrom-Json
+            if (!$evidence.checked -or ($env:EDGE_TEST -eq 'upgrade' -and !$evidence.upgradeChecked)) {throw 'Reload evidence missing'}
           } finally {
             $owned = $key.GetValue('') -ceq $path -and $key.ValueCount -eq 1 -and $key.SubKeyCount -eq 0
             $key.Dispose()

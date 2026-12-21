@@ -123,12 +123,29 @@ async function verify(){
     // Keep the original browser alive while runtime.reload tears down its own page.
     const spare=await send('Target.createTarget',{url:'about:blank',background:true});
     assert(spare.targetId);
+    await send('Page.bringToFront');
+    await wait(550);
+    await send('Runtime.enable');
+    const prior=ws.onmessage;
+    ws.onmessage=e=>{
+      const m=JSON.parse(e.data);
+      if(m.method==='Runtime.consoleAPICalled'){
+        const tag=m.params.args[0]?.value;
+        if(['qa-click','qa-reload','qa-failed'].includes(tag))console.log(tag);
+      }
+      prior(e);
+    };
+    await send('Runtime.evaluate',{expression:'document.getElementById("reload").addEventListener("click",()=>console.log("qa-click"),true)'});
     const rect=(await send('Runtime.evaluate',{returnByValue:true,expression:
-      '(()=>{if(location.href!=='+JSON.stringify(expected)+')return null;const btn=document.getElementById("reload"); if(!btn||btn.hidden||btn.disabled)return null;const r=btn.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()'})).result.value;
+      '(()=>{if(location.href!=='+JSON.stringify(expected)+')return null;const btn=document.getElementById("reload"); if(!btn||btn.hidden||btn.disabled)return null;const r=btn.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2; if(document.elementFromPoint(x,y)!==btn)return null;return {x,y};})()'})).result.value;
     assert(rect && rect.x>0 && rect.y>0 && rect.y<740 && rect.x<780);
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',...rect});
+    await wait(100);
     await send('Input.dispatchMouseEvent',{type:'mousePressed',...rect,button:'left',clickCount:1});
     await Promise.race([send('Input.dispatchMouseEvent',{type:'mouseReleased',...rect,button:'left',clickCount:1}).catch(()=>{}),wait(700)]);
-    await wait(1400);
+    await wait(3600);
+    const post=await Promise.race([inspect().catch(()=>null),wait(500)]);
+    if(post)console.log('Original page after click',JSON.stringify(post));
     const pages=await (await fetch('http://127.0.0.1:'+port+'/json',{redirect:'error'})).json();
     const tab=pages.find(p=>p.id===spare.targetId && p.type==='page' && p.url==='about:blank');
     assert(tab && tab.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:'+port+'/devtools/page/'));
@@ -146,8 +163,9 @@ async function verify(){
     for(let i=0;i<80;i++){
       await wait(150);
       status=await inspect().catch(()=>null);
-      if(status?.setupComplete)break;
+      if(status?.setupComplete && status.version==='0.2.7')break;
     }
+    console.log('New page after reload',JSON.stringify(status));
     assert.equal(status?.version,'0.2.7');
     assert.equal(status?.autofill,'on');
     assert.equal(status?.connection,'on');
