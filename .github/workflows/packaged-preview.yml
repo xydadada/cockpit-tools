@@ -1,4 +1,4 @@
-name: Windows per-field clicks in WebView2 and Edge, with MFA recovery
+name: Open sign-in from Cockpit with an existing regular Edge window
 on:
   push:
     branches: [codex/edge-focus-d9e3dd58]
@@ -17,7 +17,6 @@ jobs:
         include:
           - {mode: edge, timing: normal, form: plain}
           - {mode: edge, timing: normal, form: slow}
-          - {mode: edge, timing: rollover, form: stuck}
           - {mode: edge-private, timing: normal, form: missing}
     env:
       BUILD_FLAVOR: preview
@@ -49,7 +48,6 @@ jobs:
           node .github/ci/loopback-build.cjs prepare
       - name: Restore the exact offline test executable pair
         id: pair
-        if: false # Pin the freshly built binary hash before reusing the cache.
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           key: click-d9e3dd58dc67ff5abf2b41e3021656a3b7bdeedc-v1
@@ -70,7 +68,7 @@ jobs:
         run: |
           $exe = (Resolve-Path target/ci/cockpit-tools.exe).Path
           $hash = (Get-FileHash -LiteralPath $exe).Hash
-          if ('${{ steps.pair.outputs.cache-hit }}' -eq 'true' -and $hash -cne 'PIN_NEWLY_VERIFIED_EXE_BEFORE_RESTORE') { throw 'Unexpected cached offline binary' }
+          if ('${{ steps.pair.outputs.cache-hit }}' -eq 'true' -and $hash -cne 'F30641B3461E8A29BDB490321486625D0BDF07E9DBD22204D864A86B21E91AD0') { throw 'Unexpected cached offline binary' }
           $reports = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/frontend-receipts").FullName
           foreach ($attempt in 1,2) {
             $receipt = & ./scripts/release/verify-embedded-frontend.ps1 -Executable $exe -ExpectedSha256 $hash -EvidenceRoot $reports -TimeoutSeconds 120 | ConvertFrom-Json

@@ -269,31 +269,35 @@ function Confirm-Window([string]$kind) {
     }
     throw 'No separate local window'
   }
-  for($i=0;$i -lt 40;$i++){
-    $owned=@(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' AND ParentProcessId=$($proc.Id)" | Where-Object { $_.ExecutablePath -ieq $edge })
-    if($owned.Count -eq 1) {
-      if($kind -eq 'edge' -and $env:PREVIEW_FORM -eq 'missing' -and ($owned[0].CommandLine -notmatch '--disable-extensions(\s|$)' -or $owned[0].CommandLine -match '--load-extension')){throw 'Expected an extension-free launch'}
-      if($kind -eq 'edge-private' -and ($owned[0].CommandLine -notmatch '--load-extension=' -or $owned[0].CommandLine -notmatch '--user-data-dir=')){throw 'Missing profile with private access off'}
-      $private=$owned[0].CommandLine -match '(?i)(?:^|\s)--inprivate(?:\s|$)'
-      $new=$owned[0].CommandLine -match '(?:^|\s)--new-window(?:\s|$)'
-      if(($kind -eq 'edge-private') -ne $private -or ($private -and !$new)){throw 'Incorrect window mode'}
-      $edgeProcess=Get-Process -Id $owned[0].ProcessId -ErrorAction Stop
-      if ($edgeProcess.Path -ine $edge) {throw 'Unexpected browser executable'}
-      for($j=0;$j -lt 48;$j++){
-        $edgeProcess.Refresh()
-        if($edgeProcess.HasExited){throw 'Edge closed early'}
-        if($edgeProcess.MainWindowHandle -ne [IntPtr]::Zero){
-          $script:fixtureBrowser=$edgeProcess
-          Confirm-Checkpoint "Microsoft Edge window opened by the preview with the requested mode $kind"
-          return
-        }
-        Start-Sleep -Milliseconds 250
+  $edgeProcess=$script:warmEdge
+  $pidCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$edgeProcess.Id)
+  for($i=0;$i -lt 80;$i++){
+    $edgeProcess.Refresh()
+    if($edgeProcess.HasExited -or $edgeProcess.Path -ine $edge){throw 'Warm Edge exited'}
+    $windows=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$pidCondition)
+    $found=@($windows|Where-Object { $_.Current.Name -match 'Cockpit · (Opening sign-in|正在打开登录页)' -and !$_.Current.IsOffscreen })
+    if($found.Count -eq 1){
+      $view=$found[0]
+      $target=[IntPtr]$view.Current.NativeWindowHandle
+      $private=$kind -eq 'edge-private'
+      $originalExists=@($windows|Where-Object {$_.Current.NativeWindowHandle -eq $script:ordinaryHandle}).Count -eq 1
+      if(!$originalExists -or !$target -or $view.Current.ProcessId -ne $edgeProcess.Id){throw 'Browser ownership changed'}
+      if($private){
+        if($target -eq $script:ordinaryHandle){throw 'Private navigation reused regular window'}
+        $controls=@($view.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -match 'InPrivate' -and !$_.Current.IsOffscreen})
+        if(!$controls.Count){Start-Sleep -Milliseconds 180;continue}
+        Write-Host 'WARM verified InPrivate indicator and separate window beside the original regular window'
+      }else{
+        Write-Host "WARM verified regular launch in existing Edge process sameWindow=$($target -eq $script:ordinaryHandle)"
       }
-      throw 'No Edge window'
+      $script:fixtureBrowser=$edgeProcess
+      $script:fixtureHandle=$target
+      Confirm-Checkpoint "Existing Edge process received the requested launch $kind"
+      return
     }
-    Start-Sleep -Milliseconds 200
+    Start-Sleep -Milliseconds 150
   }
-  throw 'No matching child browser'
+  throw 'Original browser did not receive the launch'
 }
 function Confirm-PreviewRegistration {
   $target=(Get-Item -LiteralPath $registration -ErrorAction Stop).GetValue('')
@@ -383,7 +387,7 @@ function Invoke-OfflineContinue([string]$field){
     $browser=$script:fixtureBrowser
     $browser.Refresh()
     if($browser.HasExited -or $browser.Path -ine $edge){throw 'Missing owned browser'}
-    $frame=[Windows.Automation.AutomationElement]::FromHandle($browser.MainWindowHandle)
+    $frame=[Windows.Automation.AutomationElement]::FromHandle($script:fixtureHandle)
     if($frame.Current.ProcessId -ne $browser.Id){throw 'Unexpected desktop owner'}
   }
   $filter=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,"Offline QA continue $field")
@@ -467,7 +471,7 @@ function Invoke-OfflineFill([string]$field){
     $browser=$script:fixtureBrowser
     $browser.Refresh()
     if($browser.HasExited -or $browser.Path -ine $edge){throw 'Missing owned browser'}
-    $handle=$browser.MainWindowHandle
+    $handle=$script:fixtureHandle
     $frame=[Windows.Automation.AutomationElement]::FromHandle($handle)
     if($frame.Current.ProcessId -ne $browser.Id){throw 'Unexpected browser owner'}
     $buttons=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
@@ -518,7 +522,7 @@ function Confirm-LocalFlow {
       $browser=$script:fixtureBrowser
       $browser.Refresh()
       if($browser.HasExited -or $browser.Path -ine $edge){throw 'Browser closed'}
-      $frame=[Windows.Automation.AutomationElement]::FromHandle($browser.MainWindowHandle)
+      $frame=[Windows.Automation.AutomationElement]::FromHandle($script:fixtureHandle)
       if($frame.Current.ProcessId -ne $browser.Id){throw 'Unexpected browser owner'}
       foreach($label in 'Continue sign-in','继续登录'){
         $filter=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$label)
@@ -543,7 +547,7 @@ function Confirm-LocalFlow {
         $script:step='delayed verification recovery button'
         $browser=$script:fixtureBrowser
         $browser.Refresh()
-        $handle=$browser.MainWindowHandle
+        $handle=$script:fixtureHandle
         $frame=[Windows.Automation.AutomationElement]::FromHandle($handle)
         if($browser.HasExited -or $browser.Path -ine $edge -or $frame.Current.ProcessId -ne $browser.Id){throw 'Unexpected recovery browser'}
         $buttons=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
@@ -869,6 +873,26 @@ foreach($part in 1..$launches){
         Confirm-Checkpoint 'remembered Microsoft Edge on a new webview after process restart'
         $step="open requested offline window $mode"
         if($mode -ne 'cockpit' -and (Get-Process -Name msedge -ErrorAction SilentlyContinue)){throw 'Edge already running'}
+        $step='prepare ordinary Edge window in the same offline profile'
+        if(!(Test-Path -LiteralPath $env:FIXTURE_PROFILE -PathType Container) -or !(Test-Path -LiteralPath $env:FIXTURE_EXTENSION -PathType Container)){throw 'Missing isolated fixture'}
+        $spec=[Diagnostics.ProcessStartInfo]::new($edge)
+        $spec.UseShellExecute=$false
+        foreach($arg in @("--user-data-dir=$env:FIXTURE_PROFILE","--disable-extensions-except=$env:FIXTURE_EXTENSION","--load-extension=$env:FIXTURE_EXTENSION",'--no-first-run','--disable-sync','--force-renderer-accessibility','--disable-background-networking','--disable-default-apps','--disable-component-update','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--new-window','about:blank')){$spec.ArgumentList.Add($arg)}
+        $script:warmEdge=[Diagnostics.Process]::Start($spec)
+        for($i=0;$i -lt 60;$i++){
+          $script:warmEdge.Refresh()
+          if($script:warmEdge.HasExited -or $script:warmEdge.Path -ine $edge){throw 'Invalid process'}
+          if($script:warmEdge.MainWindowHandle -ne [IntPtr]::Zero){break}
+          Start-Sleep -Milliseconds 200
+        }
+        if($i -ge 60){throw 'Original window did not open'}
+        $script:ordinaryHandle=$script:warmEdge.MainWindowHandle
+        Start-Sleep -Seconds 3
+        $null=[PreviewKeyboard]::SetForegroundWindow($proc.MainWindowHandle)
+        Start-Sleep -Milliseconds 400
+        if([PreviewKeyboard]::GetForegroundWindow() -ne $proc.MainWindowHandle){throw 'Preview not foreground'}
+        Write-Host 'WARM already-running regular Edge and preview in foreground before launch'
+        $step="open requested offline window $mode alongside an existing Edge window"
         $label=switch($mode){
           'cockpit'{'^(在 Cockpit 中登录|Sign in with Cockpit)$'}
           'edge'{'^(用 Microsoft Edge 打开|Open in Microsoft Edge)$'}
@@ -886,7 +910,7 @@ foreach($part in 1..$launches){
           $browser=$script:fixtureBrowser
           $browser.Refresh()
           if($browser.HasExited -or $browser.Path -ine $edge){throw 'Browser lost'}
-          $edgeWindow=$browser.MainWindowHandle
+          $edgeWindow=$script:fixtureHandle
           $frame=[Windows.Automation.AutomationElement]::FromHandle($edgeWindow)
           if($frame.Current.ProcessId -ne $browser.Id){throw 'Unknown window'}
           for($i=0;$i -lt 50;$i++){
