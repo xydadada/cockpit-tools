@@ -1,0 +1,21 @@
+name: Public entry read-only compatibility
+on:
+  push:
+    branches: [codex/read-only-entry-5d20ea0c]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Observe only the public email entry in a clean Edge profile without extensions or user data
+        run: node .github/ci/read-only-entry.cjs
