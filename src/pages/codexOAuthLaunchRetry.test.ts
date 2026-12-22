@@ -10,6 +10,7 @@ import { isCodexLaunchUnconfirmed } from '../utils/codexLaunchConfirmation';
 import { isCodexLaunchCancelled } from '../utils/codexLaunchCancellation';
 import { shouldDispatchSwitchedCli } from '../utils/codexLaunchProgress';
 import { CODEX_API_SERVICE_BIND_ID } from '../types/instance';
+import { oauthProxyUseAfterStart, oauthStartProxyArgs } from '../utils/codexOAuthReauthProxy';
 import { CodexSwitchAccountError, normalizeCodexSwitchError } from '../utils/codexSwitchAuthFailure';
 import { codexLoginEmailKey, isCodexLoginEmail, resolveSavedCodexLogin } from "../utils/codexSavedLogin";
 import { deferred, loadHookModule, settlePromises } from '../../tests/helpers/reactHookHarness';
@@ -96,6 +97,7 @@ test('saving a typed address only sends fields entered for this draft, preservin
 });
 
 const noteFixture = {
+  switchThresholds: undefined as [number, number] | undefined,
   note: 'old', accountPassword: 'original-fixture', twoFactorSecret: 'JBSWY3DPEHPK3PXP',
   phoneNumber: 'fixture', mailUrl: 'https://mail.example.invalid/', chatgptAccountId: 'workspace',
 };
@@ -128,6 +130,23 @@ function noteEditor(original = noteFixture, personal = false) {
   });
   return { save, form, writes, errors, ui, noteEditRef, onWrite: (fn: typeof commit) => { commit = fn; } };
 }
+
+test('editing saved login data keeps concurrent switch settings unless the user changed them', async () => {
+  const original = { ...noteFixture, switchThresholds: [12, 34] as [number, number] };
+  const same = noteEditor(original);
+  same.form.switchThresholds = [12, 34];
+  same.form.note = 'edited';
+  await same.save();
+  assert.deepEqual(same.writes, [{ note: 'edited' }]);
+  const custom = noteEditor();
+  custom.form.switchThresholds = [20, 40];
+  await custom.save();
+  assert.deepEqual(structuredClone(custom.writes), [{ switchThresholds: { custom: [20, 40] } }]);
+  const reset = noteEditor(original);
+  reset.form.switchThresholds = undefined;
+  await reset.save();
+  assert.deepEqual(reset.writes, [{ switchThresholds: 'global' }]);
+});
 
 test('editing validates a replacement key before writing and leaves untouched legacy keys alone', async () => {
   const edit = noteEditor({ ...noteFixture, twoFactorSecret: 'legacy!' });
@@ -328,6 +347,38 @@ test('a paste or a pending group retry keeps unrelated file and session import a
   assert.equal(show('  '), true);
   assert.equal(show('partial----'), false);
   assert.equal(show('', [{ id: 'unassigned' }]), false);
+});
+
+test('an unresolved browser capability cannot start a direct Codex reauthorization', async () => {
+  const noop = () => {};
+  const starts: unknown[][] = [];
+  const ctx = {
+    showAddModalRef: { current: true }, addTabRef: { current: 'oauth' },
+    reauthTargetAccountId: 'account', oauthProxySupported: null as boolean | null,
+    savedLoginChange: { current: null }, lostSavedLogin: false, loginBinding: undefined,
+    oauthActiveRef: { current: false }, oauthProxyChanging: { current: false },
+    oauthStartTask: { current: null as Promise<void> | null }, oauthCancelLoginId: { current: null },
+    oauthLoginIdRef: { current: null }, oauthAttemptSeqRef: { current: 0 },
+    oauthProxyEnabled: false, oauthProxyInput: '', oauthProxyUsesAccountExit: false,
+    oauthStartProxyArgs, oauthProxyUseAfterStart,
+    setOauthPrepareError: noop, setOauthPortInUse: noop, setOauthTimeoutInfo: noop,
+    setOauthCallbackInput: noop, setOauthCallbackSubmitting: noop, setOauthCallbackError: noop,
+    setOauthRetryAction: noop, setOauthSessionRevision: noop, setOauthUrl: noop,
+    setOauthProxyEnabled: noop, setOauthProxyUsesAccountExit: noop, setOauthProxyExitLabel: noop,
+    codexService: { startCodexOAuthLogin: async (...args: unknown[]) => {
+      starts.push(args);
+      return { loginId:'example', authUrl:'https://example.invalid' };
+    } },
+  };
+  oauth('prepareOauthUrl', ctx)();
+  assert.equal(starts.length, 0);
+  assert.equal(ctx.oauthActiveRef.current, false);
+  ctx.oauthProxySupported = true;
+  ctx.oauthProxyEnabled = true;
+  ctx.oauthProxyUsesAccountExit = true;
+  oauth('prepareOauthUrl', ctx)();
+  await ctx.oauthStartTask.current;
+  assert.deepEqual(starts, [[undefined, 'account', undefined]]);
 });
 
 async function retry(t: TestContext, state: object, onlySwitch = false, launchResult?: string | { launchMode: 'cli' }) {
@@ -958,12 +1009,15 @@ test('an account refresh during successful OAuth finalization does not cancel th
 });
 
 test('a preparation failure has a retry even without a timeout, except when a dedicated action is shown', () => {
+  assert.equal(dialog('canRetryPreparation', {
+    oauthPortInUse: null, oauthProxyEnabled: true, oauthProxyReady: false, oauthProxySupported: null,
+  }), true);
   for (const [port, proxy, ready, expected] of [
     [null, false, false, true], [1455, false, false, false],
     [null, true, false, false], [null, true, true, true],
   ]) {
     assert.equal(dialog('canRetryPreparation', {
-      oauthPortInUse: port, oauthProxyEnabled: proxy, oauthProxyReady: ready,
+      oauthPortInUse: port, oauthProxyEnabled: proxy, oauthProxyReady: ready, oauthProxySupported: true,
     }), expected);
   }
 });

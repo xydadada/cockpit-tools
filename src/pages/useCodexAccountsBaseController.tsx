@@ -2398,7 +2398,7 @@ export function useCodexAccountsBaseController() {
       try {
         // The native writer merges partial edits under a lock. Sending the
         // entire stale snapshot here would undo changes from another window.
-        const noteUpdate: Partial<CodexAccountNoteFormState> = {};
+        const noteUpdate: Partial<Omit<CodexAccountNoteFormState, "switchThresholds">> = {};
         const fields = [
           "note", "accountPassword", "phoneNumber", "mailUrl", "twoFactorSecret", "chatgptAccountId",
         ] as const;
@@ -2433,8 +2433,14 @@ export function useCodexAccountsBaseController() {
             twoFactorSecret: undefined,
           }));
         } else if (edit) {
-          if (Object.keys(noteUpdate).length) {
-            await store.updateAccountNote(edit.id, noteUpdate);
+          const thresholds = activeAccountNoteForm.switchThresholds;
+          const original = edit.original.switchThresholds;
+          const changed = thresholds?.[0] !== original?.[0] || thresholds?.[1] !== original?.[1];
+          if (changed || Object.keys(noteUpdate).length) {
+            await store.updateAccountNote(edit.id, {
+              ...noteUpdate,
+              ...(changed ? { switchThresholds: thresholds ? { custom: thresholds } : "global" as const } : {}),
+            });
           }
           if (noteEditRef.current !== edit) return;
           setEditingAccountNoteForm(EMPTY_CODEX_ACCOUNT_NOTE_FORM);

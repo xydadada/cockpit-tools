@@ -40,6 +40,8 @@ mod ssh_relay_projection_tests;
 mod api_service_switch_tests;
 
 include!("codex_account_mutations_quota.rs");
+#[path = "codex_switch_order.rs"]
+mod switch_order;
 
 #[cfg(test)]
 #[path = "codex_paste_storage_tests.rs"]

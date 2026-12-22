@@ -292,7 +292,7 @@ fn run_phase(root: &Path, phase: &str) {
                     let start = &start;
                     scope.spawn(move || {
                         start.wait();
-                        super::update_account_note(&first.id, update, None).unwrap();
+                        super::update_account_note(&first.id, update, None, None).unwrap();
                     });
                 }
             });
@@ -380,6 +380,7 @@ fn run_phase(root: &Path, phase: &str) {
                     ..Default::default()
                 },
                 None,
+                None,
             );
             assert!(
                 fs::read(&other).unwrap() == untouched,
@@ -437,6 +438,7 @@ fn run_phase(root: &Path, phase: &str) {
                     two_factor_secret: Some(String::new()),
                     ..Default::default()
                 },
+                None,
                 None,
             )
             .unwrap();

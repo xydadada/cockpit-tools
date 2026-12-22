@@ -1,3 +1,4 @@
+import { CodexSwitchThresholds } from '../components/codex/CodexSwitchThresholds';
 import { AccountGuide, EmptyGuide } from '../components/account-guide/AccountGuide';
 import { CodexAcpPoolQuota } from "../components/codex/CodexAcpPoolQuota";
 import { AccountOverviewToolbar } from '../components/AccountOverviewToolbar';
@@ -2889,6 +2890,13 @@ export function CodexAccountsOverviewPanel(
                         </button>
                       </div>
                     </label>
+                    {activeAccountNoteMode === "account" && (
+                      <CodexSwitchThresholds
+                        value={activeAccountNoteForm.switchThresholds}
+                        disabled={activeAccountNoteSaving}
+                        onChange={switchThresholds => updateActiveAccountNoteForm({ switchThresholds })}
+                      />
+                    )}
                     <label className="codex-account-note-field">
                       <span>
                         {t("codex.accountNote.otherNoteLabel", "其他备注")}
@@ -2999,7 +3007,7 @@ export function CodexAccountsOverviewPanel(
               accountIds,
               backupAccountIds,
               preferredAccountIds,
-              sessionIdentityMappingEnabled, switchNoticeMode,
+              sessionIdentityMappingEnabled, switchNoticeMode, chatClientToolSearch,
               sessionAffinity,
               sessionAffinityTtlMs,
               imageGenerationAccountPolicies,
@@ -3008,7 +3016,7 @@ export function CodexAccountsOverviewPanel(
               handleSaveLocalAccessAccounts(accountIds, {
                 backupAccountIds,
                 preferredAccountIds,
-                sessionIdentityMappingEnabled, switchNoticeMode,
+                sessionIdentityMappingEnabled, switchNoticeMode, chatClientToolSearch,
                 sessionAffinity,
                 sessionAffinityTtlMs,
                 imageGenerationAccountPolicies,
