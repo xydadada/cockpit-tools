@@ -1,3 +1,4 @@
+import type { CodexAccountNoteUpdate } from '../types/codex';
 import { parseCodexLoginSecret } from '../utils/codexLoginOtp';
 import { guideAdded, guideUsed } from '../components/account-guide/model';
 import assert from 'node:assert/strict';
@@ -107,7 +108,7 @@ function noteEditor(original = noteFixture, personal = false) {
   const noteEditRef: { current: { id: string; original: typeof form; saving: boolean } | null } = {
     current: { id: 'test', original, saving: false },
   };
-  const writes: Array<Partial<typeof form>> = [];
+  const writes: CodexAccountNoteUpdate[] = [];
   const errors: string[] = [];
   const ui: unknown[] = [];
   const change = (value: unknown) => ui.push(value);
@@ -119,7 +120,7 @@ function noteEditor(original = noteFixture, personal = false) {
     setAccountNoteFieldErrors: (value: { twoFactorSecret?: string }) => {
       if (value.twoFactorSecret) errors.push(value.twoFactorSecret);
     },
-    store: { updateAccountNote: (id: string, update: Partial<typeof form>) => {
+    store: { updateAccountNote: (id: string, update: CodexAccountNoteUpdate) => {
       assert.equal(id, 'test');
       writes.push({ ...update });
       return commit();
@@ -182,6 +183,7 @@ test('a stale note edit cannot undo a password change or restore a removed recov
 test('only explicit clears remove saved fields and unchanged forms never write', async () => {
   for (const field of Object.keys(noteFixture) as Array<keyof typeof noteFixture>) {
     const edit = noteEditor(noteFixture, true);
+    if (field === 'switchThresholds') continue; // Reset to global is tested separately above.
     edit.form[field] = '';
     await edit.save();
     assert.deepEqual(edit.writes, [{ [field]: '' }]);
