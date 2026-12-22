@@ -613,6 +613,24 @@ if($route -eq 'setup'){
 }
 $launches=switch($route){'search'{2} 'editor'{3} default{1}}
 foreach($part in 1..$launches){
+  if($part -eq 2){
+        if($mode -ne 'cockpit' -and (Get-Process -Name msedge -ErrorAction SilentlyContinue)){throw 'Edge already running'}
+        $step='prepare ordinary Edge window in the same offline profile'
+        if(!(Test-Path -LiteralPath $env:FIXTURE_PROFILE -PathType Container) -or !(Test-Path -LiteralPath $env:FIXTURE_EXTENSION -PathType Container)){throw 'Missing isolated fixture'}
+        $spec=[Diagnostics.ProcessStartInfo]::new($edge)
+        $spec.UseShellExecute=$false
+        foreach($arg in @("--user-data-dir=$env:FIXTURE_PROFILE","--disable-extensions-except=$env:FIXTURE_EXTENSION","--load-extension=$env:FIXTURE_EXTENSION",'--no-first-run','--disable-sync','--force-renderer-accessibility','--disable-background-networking','--disable-default-apps','--disable-component-update','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--new-window','about:blank')){$spec.ArgumentList.Add($arg)}
+        $script:warmEdge=[Diagnostics.Process]::Start($spec)
+        for($i=0;$i -lt 60;$i++){
+          $script:warmEdge.Refresh()
+          if($script:warmEdge.HasExited -or $script:warmEdge.Path -ine $edge){throw 'Invalid process'}
+          if($script:warmEdge.MainWindowHandle -ne [IntPtr]::Zero){break}
+          Start-Sleep -Milliseconds 200
+        }
+        if($i -ge 60){throw 'Original window did not open'}
+        $script:ordinaryHandle=$script:warmEdge.MainWindowHandle
+        Start-Sleep -Seconds 3
+  }
   $step="launch $part"
   $script:window=$null
   $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $isolated ('webview-'+$part)
@@ -872,24 +890,6 @@ foreach($part in 1..$launches){
       if($part -eq 2){
         Confirm-Checkpoint 'remembered Microsoft Edge on a new webview after process restart'
         $step="open requested offline window $mode"
-        if($mode -ne 'cockpit' -and (Get-Process -Name msedge -ErrorAction SilentlyContinue)){throw 'Edge already running'}
-        $step='prepare ordinary Edge window in the same offline profile'
-        if(!(Test-Path -LiteralPath $env:FIXTURE_PROFILE -PathType Container) -or !(Test-Path -LiteralPath $env:FIXTURE_EXTENSION -PathType Container)){throw 'Missing isolated fixture'}
-        $spec=[Diagnostics.ProcessStartInfo]::new($edge)
-        $spec.UseShellExecute=$false
-        foreach($arg in @("--user-data-dir=$env:FIXTURE_PROFILE","--disable-extensions-except=$env:FIXTURE_EXTENSION","--load-extension=$env:FIXTURE_EXTENSION",'--no-first-run','--disable-sync','--force-renderer-accessibility','--disable-background-networking','--disable-default-apps','--disable-component-update','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--new-window','about:blank')){$spec.ArgumentList.Add($arg)}
-        $script:warmEdge=[Diagnostics.Process]::Start($spec)
-        for($i=0;$i -lt 60;$i++){
-          $script:warmEdge.Refresh()
-          if($script:warmEdge.HasExited -or $script:warmEdge.Path -ine $edge){throw 'Invalid process'}
-          if($script:warmEdge.MainWindowHandle -ne [IntPtr]::Zero){break}
-          Start-Sleep -Milliseconds 200
-        }
-        if($i -ge 60){throw 'Original window did not open'}
-        $script:ordinaryHandle=$script:warmEdge.MainWindowHandle
-        Start-Sleep -Seconds 3
-        $null=[PreviewKeyboard]::SetForegroundWindow($proc.MainWindowHandle)
-        Start-Sleep -Milliseconds 400
         if([PreviewKeyboard]::GetForegroundWindow() -ne $proc.MainWindowHandle){throw 'Preview not foreground'}
         Write-Host 'WARM already-running regular Edge and preview in foreground before launch'
         $step="open requested offline window $mode alongside an existing Edge window"
