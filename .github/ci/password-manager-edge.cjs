@@ -45,7 +45,7 @@ const out = path.join(process.env.RUNNER_TEMP,'edge-receipts');
 fs.mkdirSync(out);
 const manifest = JSON.parse(fs.readFileSync(path.join(extension,'manifest.json'),'utf8'));
 if (manifest.options_page!=='setup.html' || manifest.permissions.join()!=='nativeMessaging,webRequest' ||
-    manifest.host_permissions.join()!=='https://chatgpt.com/*,https://auth.openai.com/*' ||
+    manifest.host_permissions.join()!=='https://chatgpt.com/*,https://auth.openai.com/*,http://127.0.0.1/*' ||
     manifest.content_scripts.length!==1 || manifest.content_scripts[0].matches.join()!=='https://auth.openai.com/*') throw Error('Unexpected preview extension manifest');
 const id = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0,32)
     .replace(/./g, n => String.fromCharCode(97 + parseInt(n,16)));
