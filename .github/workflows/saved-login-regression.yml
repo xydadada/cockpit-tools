@@ -1,0 +1,185 @@
+name: Saved login regressions at c4146f31 (Windows and Linux)
+on:
+  push:
+    branches: [codex/verify-c4146f31]
+permissions:
+  contents: read
+concurrency:
+  group: password-manager-windows-${{ github.sha }}
+  cancel-in-progress: false
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '2'
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: '0'
+jobs:
+  frontend:
+    name: TypeScript, extension and release tests
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Keep the checked-in line endings on hosted Windows
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify PR revision and reject product changes
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD^) -ne 'c4146f31acc871eef3a9ce5090654af94a5313cd') { throw 'Unexpected product commit' }
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/saved-login-regression.yml'
+          if ($LASTEXITCODE) { throw 'Unexpected changes' }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - run: node scripts/check_locales.cjs
+      - run: npm test
+      - run: npm run test:release
+        if: success() || failure()
+  release-linux:
+    name: Release script tests including Linux-only cases
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify PR revision and reject product changes
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD^) -ne 'c4146f31acc871eef3a9ce5090654af94a5313cd') { throw 'Unexpected product commit' }
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/saved-login-regression.yml'
+          if ($LASTEXITCODE) { throw 'Unexpected changes' }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - run: npm test -- src/utils/codexWslCommand.test.ts
+      - run: npm run test:release
+  rust:
+    name: ${{ matrix.package }} tests
+    if: github.repository == 'xydadada/cockpit-tools'
+    runs-on: windows-2025
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [cockpit-core, cockpit-tools]
+    steps:
+      - name: Keep the checked-in line endings on hosted Windows
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify PR revision and reject product changes
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD^) -ne 'c4146f31acc871eef3a9ce5090654af94a5313cd') { throw 'Unexpected product commit' }
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/saved-login-regression.yml'
+          if ($LASTEXITCODE) { throw 'Unexpected changes' }
+      - name: Check toolchain and isolate application data
+        shell: pwsh
+        run: |
+          rustc -Vv
+          cargo -V
+          foreach ($key in 'COCKPIT_TOOLS_DATA_DIR','COCKPIT_TOOLS_TEST_DATA_DIR','COCKPIT_TEST_DATA_DIR','CODEX_HOME') {
+            $dir = Join-Path $env:RUNNER_TEMP $key
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            "$key=$dir" >> $env:GITHUB_ENV
+          }
+      - name: Run core tests
+        if: matrix.package == 'cockpit-core'
+        run: cargo test --locked --profile ci -p cockpit-core --lib -- --test-threads=1
+      - name: Test encrypted import, restart, account selection, OTP and Edge messaging
+        if: matrix.package == 'cockpit-tools'
+        shell: pwsh
+        run: |
+          # Pass the required names to libtest as well as checking their results.
+          # This includes regression tests in shared account and command modules.
+          $required = @(
+            'foreground_loss_before_dispatch_can_resume_without_replaying_an_unknown_write'
+            'a_delayed_code_cannot_cross_its_period_or_the_expiry_margin'
+            'a_timer_only_clears_its_own_unchanged_copy_and_retries_busy_clipboards'
+            'only_the_official_https_login_origin_is_eligible'
+            'editor_menu_rejects_frames_read_only_targets_and_stale_documents'
+            'copy_returns_only_the_explicitly_requested_value'
+            'menu_requires_the_selected_foreground_window_even_with_child_focus'
+            'sign_in_focus_stays_with_the_current_window_and_selection'
+            'choices_cannot_carry_form_details_or_paths'
+            'status_and_unknown_messages_are_bounded_and_never_echo_input'
+            'invalid_lengths_and_truncated_frames_produce_no_output'
+            'order_is_monotonic_and_a_skipped_address_requires_visible_identity'
+            'requests_cannot_choose_a_record_or_a_secret'
+            'an_executable_name_or_user_install_does_not_establish_browser_identity'
+            'hides_on_windows_only_when_start_minimized_and_tray_can_restore_the_window'
+            'macos_respects_the_dock_preference'
+            'pasted_logins_survive_restart_and_interrupted_index_write'
+            'pasted_aliases_keep_their_own_details_after_reopening_storage'
+            'private_browser_choice_requires_an_exact_id'
+            'batch_import_tags_preserve_existing_and_report_failed_writes'
+            'partial_account_read_cache_contention_does_not_hide_accounts'
+            'default_switch_uses_requested_mode_before_saving_credentials'
+            'provider_list_can_read_its_backup_without_restoring_the_account_file'
+            'custom_browser_uses_the_selected_program_and_rechecks_it_before_opening'
+            'browser_links_allow_web_urls_and_pass_a_single_url_argument'
+            'automatic_sign_in_moves_forward_once_with_matching_identity'
+            'code_matches_public_vectors_and_wont_expire_during_copy'
+            'email_alone_never_selects_an_account'
+            'selected_login_keeps_the_email_out_of_both_authorization_urls'
+            'each_field_requires_a_fresh_explicit_menu_click'
+            'navigation_identity_and_step_changes_cancel_a_click'
+            'local_round_trip_and_recovery'
+            'missing_extension_reports_only_the_current_unclaimed_launch_once'
+            'only_one_port_can_claim_the_matching_launch_and_mode'
+            'edge_launch_is_one_use_and_bound_to_the_foreground_login'
+            'pending_details_round_trip_and_updates_stay_with_the_selected_id'
+            'pending_import_selects_only_an_unambiguous_address'
+            'stale_login_cleanup_preserves_new_callback'
+            'explicit_browser_uses_only_the_active_browser_login'
+            'manual_callback_requires_an_unambiguous_local_destination'
+            'expired_replaced_and_device_logins_cannot_receive_a_browser_code'
+            'loopback_receipt_is_sent_only_for_the_first_valid_callback'
+          )
+          $filters = $required + @(
+            'codex_paste_storage_tests::'
+            'modules::codex_oauth::'
+            'modules::edge_host::'
+            'modules::authorization_browser::'
+            'modules::secure_account_storage::'
+          )
+          # Like scripts/run-windows-lib-tests.ps1, enable Common Controls v6 on the
+          # test harness only. Resolve the exact ci executable from Cargo output.
+          $messages = Join-Path $env:RUNNER_TEMP 'lib-test-artifacts.jsonl'
+          cargo test --locked --profile ci -p cockpit-tools --lib --no-run --message-format=json-render-diagnostics > $messages
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tests = @(Get-Content $messages | ForEach-Object {
+            $record = $_ | ConvertFrom-Json
+            if ($record.reason -eq 'compiler-artifact' -and $record.profile.test -and $record.executable -and $record.target.name -eq 'antigravity_cockpit_tools_lib') { $record.executable }
+          })
+          if ($tests.Count -ne 1) { throw 'Expected the exact desktop library test executable' }
+          $binary = (Resolve-Path -LiteralPath $tests[0]).Path
+          $folder = (Resolve-Path target/ci).Path
+          if (!$binary.StartsWith($folder + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected test directory' }
+          $tool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\mt.exe' | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$tool) { throw 'Windows SDK manifest tool missing' }
+          $runner = Get-Content -Raw scripts/run-windows-lib-tests.ps1
+          $xml = [regex]::Match($runner, '(?s)<\?xml .*?</assembly>').Value
+          if (!$xml.Contains('Microsoft.Windows.Common-Controls')) { throw 'Missing test manifest' }
+          $manifest = Join-Path $env:RUNNER_TEMP 'cockpit-test-comctl6.manifest'
+          Set-Content -LiteralPath $manifest -Value $xml -Encoding utf8
+          & $tool.FullName -nologo -manifest $manifest "-outputresource:$binary;#1"
+          if ($LASTEXITCODE) { throw 'Cannot embed the test manifest' }
+          & $binary @filters --test-threads=1 | Tee-Object -FilePath "$env:RUNNER_TEMP/desktop-tests.txt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $transcript = Get-Content -Raw "$env:RUNNER_TEMP/desktop-tests.txt"
+          foreach ($expected in $required) {
+            if (!$transcript.Contains("::$expected ... ok")) { throw "Missing required test $expected" }
+          }
